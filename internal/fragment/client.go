@@ -210,6 +210,60 @@ func CheckUsername(ctx context.Context, client *http.Client, baseURL, username s
 	return res
 }
 
+// CheckUsernameWithTme performs a two-stage availability check using the exact
+// same *http.Client (proxy + TCP kill-switch + remote DNS + zero cookies):
+// Stage 1 checks fragment.com; Stage 2 cross-checks t.me ONLY when Fragment
+// reports StatusAvailable and tmeBaseURL is non-empty.
+func CheckUsernameWithTme(ctx context.Context, client *http.Client, fragmentBaseURL, tmeBaseURL, username string, isFourChar bool) model.CheckResult {
+	if client == nil {
+		return model.CheckResult{
+			Username:   strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@")),
+			Status:     model.StatusError,
+			Details:    "nil http client",
+			IsFourChar: isFourChar,
+			CheckedAt:  time.Now().UTC().Format(time.RFC3339),
+		}
+	}
+
+	res := CheckUsername(ctx, client, fragmentBaseURL, username, isFourChar)
+	if res.Status != model.StatusAvailable || tmeBaseURL == "" {
+		return res
+	}
+
+	tmeStart := time.Now()
+	tmeStatus, summary, _, err := CheckTmeUsername(ctx, client, tmeBaseURL, res.Username)
+	res.LatencyMS += time.Since(tmeStart).Milliseconds()
+
+	if err != nil {
+		res.Details = fmt.Sprintf("Fragment: не выставлен • t.me: не удалось проверить (%s) — проверьте вручную в Telegram", sanitizeError(err))
+		if isFourChar {
+			res.Details += fourCharAuctionSuffix
+		}
+		return res
+	}
+
+	switch tmeStatus {
+	case "TAKEN":
+		res.Status = model.StatusTaken
+		res.Details = fmt.Sprintf("Занят в Telegram (t.me: %s), на Fragment помечен Unavailable", summary)
+	case "EMPTY":
+		res.Details = "Fragment: не выставлен • t.me: профиль не найден — вероятно свободен (проверьте в Telegram на скрытый резерв/бан/кулдаун)"
+		if isFourChar {
+			res.Details += fourCharAuctionSuffix
+		}
+	default:
+		reason := summary
+		if reason == "" {
+			reason = tmeStatus
+		}
+		res.Details = fmt.Sprintf("Fragment: не выставлен • t.me: не удалось проверить (%s) — проверьте вручную в Telegram", reason)
+		if isFourChar {
+			res.Details += fourCharAuctionSuffix
+		}
+	}
+	return res
+}
+
 // CheckProxyReachable verifies that client can fetch targetURL with HTTP 200
 // and without triggering a Cloudflare challenge.
 func CheckProxyReachable(ctx context.Context, client *http.Client, targetURL string) (latencyMS int64, ok bool, reason string) {

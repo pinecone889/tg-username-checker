@@ -437,3 +437,72 @@ func TestExporterAtomicFilesAndCSVInjection(t *testing.T) {
 		t.Fatalf("expected exactly 3 export files, got %d: %v", len(entries), entries)
 	}
 }
+
+func TestClearAll(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "clear.db"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	// Clearing an empty table returns 0 cleanly.
+	deleted, err := store.ClearAll(ctx)
+	if err != nil {
+		t.Fatalf("ClearAll on empty store failed: %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("expected 0 deleted on empty store, got %d", deleted)
+	}
+
+	seed := []model.CheckResult{
+		{Username: "clear_one", Status: model.StatusAvailable, CheckedAt: "2026-05-01T10:00:00Z"},
+		{Username: "clear_two", Status: model.StatusTaken, CheckedAt: "2026-05-01T10:01:00Z"},
+		{Username: "clear_three", Status: model.StatusSold, CheckedAt: "2026-05-01T10:02:00Z"},
+	}
+	for _, r := range seed {
+		if err := store.Upsert(ctx, r, "sess-clear"); err != nil {
+			t.Fatalf("Upsert %s failed: %v", r.Username, err)
+		}
+	}
+
+	deleted, err = store.ClearAll(ctx)
+	if err != nil {
+		t.Fatalf("ClearAll failed: %v", err)
+	}
+	if deleted != int64(len(seed)) {
+		t.Fatalf("deleted=%d, want %d", deleted, len(seed))
+	}
+
+	items, total, err := store.Query(ctx, "", "", 100, 0)
+	if err != nil {
+		t.Fatalf("Query after ClearAll failed: %v", err)
+	}
+	if total != 0 || len(items) != 0 {
+		t.Fatalf("expected 0 items after ClearAll, got total=%d items=%+v", total, items)
+	}
+
+	all, err := store.GetAll(ctx)
+	if err != nil {
+		t.Fatalf("GetAll after ClearAll failed: %v", err)
+	}
+	if len(all) != 0 {
+		t.Fatalf("expected empty GetAll after ClearAll, got %d", len(all))
+	}
+
+	counts, err := store.CountByStatus(ctx, "")
+	if err != nil {
+		t.Fatalf("CountByStatus after ClearAll failed: %v", err)
+	}
+	if len(counts) != 0 {
+		t.Fatalf("expected empty counts after ClearAll, got %+v", counts)
+	}
+
+	checked, err := store.IsChecked(ctx, "clear_one")
+	if err != nil {
+		t.Fatalf("IsChecked after ClearAll failed: %v", err)
+	}
+	if checked {
+		t.Fatal("expected clear_one to be unchecked after ClearAll")
+	}
+}

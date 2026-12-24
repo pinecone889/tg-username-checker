@@ -85,6 +85,19 @@ func Open(dbPath string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+// ClearAll deletes all rows from results and returns the number of removed rows.
+func (s *Store) ClearAll(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM results`)
+	if err != nil {
+		return 0, fmt.Errorf("storage: clear all: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("storage: clear all rows affected: %w", err)
+	}
+	return affected, nil
+}
+
 // Close closes the underlying SQLite connection.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {

@@ -56,7 +56,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			username:   "durov",
 			body:       `<span class="tm-section-header-status tm-status-taken">Taken</span><table><tr data-username="@other"><td class="tm-status-avail">On auction</td></tr></table>`,
 			wantStatus: model.StatusTaken,
-			wantSub:    "Taken",
+			wantSub:    "Занят в Telegram (Fragment: Taken)",
 		},
 		{
 			name:       "crypto sold",
@@ -64,7 +64,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			username:   "crypto",
 			body:       `<span class="tm-section-header-status tm-status-unavail">Sold</span>`,
 			wantStatus: model.StatusSold,
-			wantSub:    "Sold",
+			wantSub:    "Продан на Fragment (Sold)",
 		},
 		{
 			name:       "abcd banned and sold",
@@ -73,7 +73,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			isFourChar: true,
 			body:       `<span class="tm-section-header-status tm-status-banned">BANNED</span><span class="tm-section-header-status tm-status-unavail">Sold</span>`,
 			wantStatus: model.StatusSold,
-			wantSub:    "Sold (BANNED on Fragment)",
+			wantSub:    "Продан и заблокирован на Fragment (Sold / BANNED)",
 		},
 		{
 			name:       "taya on auction",
@@ -82,7 +82,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			isFourChar: true,
 			body:       `<span class="tm-section-header-status tm-status-avail">On auction</span>`,
 			wantStatus: model.StatusAuction,
-			wantSub:    "Только аукцион/покупка на Fragment",
+			wantSub:    "Идёт аукцион Fragment (On auction)",
 		},
 		{
 			name:       "xzqw available with 4char note",
@@ -91,7 +91,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			isFourChar: true,
 			body:       `<span class="tm-section-header-status tm-status-avail">Available</span>`,
 			wantStatus: model.StatusAuction,
-			wantSub:    "Только аукцион/покупка на Fragment",
+			wantSub:    "Аукцион Fragment (Available) | Только аукцион/покупка на Fragment",
 		},
 		{
 			name:       "for sale maps to auction",
@@ -99,7 +99,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			username:   "forexample",
 			body:       `<span class="tm-section-header-status tm-status-avail">For sale</span>`,
 			wantStatus: model.StatusAuction,
-			wantSub:    "For sale",
+			wantSub:    "Продаётся на Fragment (For sale)",
 		},
 		{
 			name:       "standalone banned maps to blocked",
@@ -107,7 +107,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			username:   "badname",
 			body:       `<span class="tm-section-header-status tm-status-banned">BANNED</span>`,
 			wantStatus: model.StatusBlocked,
-			wantSub:    "BANNED on Fragment",
+			wantSub:    "Заблокирован на Fragment (BANNED)",
 		},
 		{
 			name:       "header class reversed order",
@@ -115,7 +115,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			username:   "revorder",
 			body:       `<div class="tm-status-taken tm-section-header-status">Taken</div>`,
 			wantStatus: model.StatusTaken,
-			wantSub:    "Taken",
+			wantSub:    "Занят в Telegram (Fragment: Taken)",
 		},
 		{
 			name:       "query redirect isolates exact row",
@@ -127,7 +127,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 				<tr class="tm-row-selectable" data-username="@zqxwvk94821ma"><td class="tm-status-taken">Taken</td></tr>
 			</table>`,
 			wantStatus: model.StatusAvailable,
-			wantSub:    "Unavailable",
+			wantSub:    "Fragment: не выставлен (Unavailable)",
 		},
 		{
 			name:       "query redirect without exact row returns unknown instead of neighbor",
@@ -147,7 +147,7 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			isFourChar: true,
 			body:       `<table><tr data-username="@zqxw"><td class="tm-status-unavail">Unavailable</td></tr></table>`,
 			wantStatus: model.StatusAvailable,
-			wantSub:    "Только аукцион/покупка на Fragment",
+			wantSub:    "Fragment: не выставлен (Unavailable) | Только аукцион/покупка на Fragment",
 		},
 		{
 			name:       "footer banned row does not taint header sold",
@@ -155,7 +155,31 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 			username:   "cleansold",
 			body:       `<span class="tm-section-header-status tm-status-unavail">Sold</span><table><tr data-username="@bannedother"><td class="tm-status-banned">BANNED</td></tr></table>`,
 			wantStatus: model.StatusSold,
-			wantSub:    "Sold",
+			wantSub:    "Продан на Fragment (Sold)",
+		},
+		{
+			name:       "empty chrome shell on query URL maps to rate limited",
+			finalURL:   "https://fragment.com/?query=axequ",
+			username:   "axequ",
+			body:       `<html><body><header>Fragment Usernames Numbers Gifts Stars Premium Ads Connect Telegram Connect TON</header></body></html>`,
+			wantStatus: model.StatusRateLimited,
+			wantSub:    "soft rate-limit",
+		},
+		{
+			name:       "empty chrome shell without Connect TON maps to rate limited",
+			finalURL:   "https://fragment.com/username/iyaci",
+			username:   "iyaci",
+			body:       `<html><body><nav>Fragment Usernames Numbers Gifts Stars</nav></body></html>`,
+			wantStatus: model.StatusRateLimited,
+			wantSub:    "soft rate-limit",
+		},
+		{
+			name:       "redirect to root path without status maps to rate limited",
+			finalURL:   "https://fragment.com/",
+			username:   "iqowi",
+			body:       `<html><body><main>empty</main></body></html>`,
+			wantStatus: model.StatusRateLimited,
+			wantSub:    "soft rate-limit",
 		},
 		{
 			name:       "unknown response returns compact snippet",

@@ -25,6 +25,13 @@ func setupTestServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 	fragSrv := httptest.NewServer(handler)
 	t.Cleanup(fragSrv.Close)
 
+	tmeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := strings.TrimPrefix(r.URL.Path, "/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<meta name="robots" content="noindex, nofollow"><i class="tgme_icon_user"></i>If you have Telegram, you can contact @` + user))
+	}))
+	t.Cleanup(tmeSrv.Close)
+
 	dir := t.TempDir()
 	store, err := storage.Open(filepath.Join(dir, "history.db"))
 	if err != nil {
@@ -48,6 +55,7 @@ func setupTestServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 		Exporter:       exporter,
 		ProxyMgr:       proxyMgr,
 		BaseURL:        fragSrv.URL,
+		TmeBaseURL:     tmeSrv.URL,
 		RetryBaseDelay: 10 * time.Millisecond,
 		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
 			return &http.Client{Timeout: timeout}, nil
@@ -56,7 +64,10 @@ func setupTestServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 			OnResult:     func(r model.CheckResult) { hub.Broadcast("result", r) },
 			OnStats:      func(s model.ScanStats) { hub.Broadcast("stats", s) },
 			OnProxyStats: func(p model.ProxyStats) { hub.Broadcast("proxy_stats", p) },
-			OnLog:        func(l model.LogEntry) { hub.Broadcast("log", l) },
+			OnCleared: func(deleted int64, s model.ScanStats) {
+				hub.Broadcast("cleared", map[string]any{"deleted": deleted, "stats": s})
+			},
+			OnLog: func(l model.LogEntry) { hub.Broadcast("log", l) },
 		},
 	})
 
@@ -110,7 +121,7 @@ func TestHealthIndexAndErrors(t *testing.T) {
 	var health map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || health["status"] != "ok" || health["state"] != "idle" {
+	if resp.StatusCode != http.StatusOK || health["status"] != "ok" || health["state"] != "idle" || health["version"] != "1.1.0" {
 		t.Fatalf("unexpected health: status=%d body=%+v", resp.StatusCode, health)
 	}
 
@@ -396,5 +407,110 @@ func TestSSESnapshotAndNonBlockingHub(t *testing.T) {
 	case <-done:
 	case <-time.After(1 * time.Second):
 		t.Fatal("Broadcast blocked on slow subscriber")
+	}
+}
+
+func TestResultsClearEndpointAndConflictDuringScan(t *testing.T) {
+	gate := make(chan struct{})
+	ts, srv, store, _ := setupTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<div class="tm-section-header-status tm-status-taken">Taken</div>`))
+	})
+
+	// Seed 2 rows in SQLite.
+	for _, u := range []string{"clearme1", "clearme2"} {
+		if err := store.Upsert(context.Background(), model.CheckResult{
+			Username:  u,
+			Status:    model.StatusAvailable,
+			CheckedAt: time.Now().UTC().Format(time.RFC3339),
+		}, "seed"); err != nil {
+			t.Fatalf("seed %s: %v", u, err)
+		}
+	}
+
+	// Start a scan blocked on gate -> POST /api/results/clear must return 409 Conflict.
+	resp, err := http.Post(ts.URL+"/api/scan/start", "application/json", strings.NewReader(`{"usernames_text":"blockone1","concurrency":1,"jitter_min_ms":0,"jitter_max_ms":0,"max_retries":0}`))
+	if err != nil {
+		t.Fatalf("start scan: %v", err)
+	}
+	resp.Body.Close()
+
+	resp, err = http.Post(ts.URL+"/api/results/clear", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("clear during scan: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict while scan active, got %d", resp.StatusCode)
+	}
+
+	close(gate)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && srv.engineState() != model.ScanStateIdle {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Subscribe to SSE to verify event: cleared arrives.
+	subCh, unsub := srv.Hub().Subscribe()
+	defer unsub()
+
+	resp, err = http.Post(ts.URL+"/api/results/clear", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("clear idle: %v", err)
+	}
+	var clearResp struct {
+		Cleared bool            `json:"cleared"`
+		Deleted int64           `json:"deleted"`
+		Stats   model.ScanStats `json:"stats"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&clearResp)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !clearResp.Cleared || clearResp.Deleted != 3 || clearResp.Stats.Processed != 0 {
+		t.Fatalf("unexpected clear resp: status=%d body=%+v", resp.StatusCode, clearResp)
+	}
+
+	// Confirm GET /api/results is empty and exports are cleared.
+	resp, err = http.Get(ts.URL + "/api/results")
+	if err != nil {
+		t.Fatalf("GET /api/results after clear: %v", err)
+	}
+	var resResp struct {
+		Total int `json:"total"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&resResp)
+	resp.Body.Close()
+	if resResp.Total != 0 {
+		t.Fatalf("expected 0 results after clear, got %d", resResp.Total)
+	}
+
+	resp, err = http.Get(ts.URL + "/api/export/results.json")
+	if err != nil {
+		t.Fatalf("GET results.json after clear: %v", err)
+	}
+	data, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.TrimSpace(string(data)) != "[]" {
+		t.Fatalf("expected empty JSON array after clear, got %q", string(data))
+	}
+
+	// Confirm SSE broadcast contained event: cleared.
+	sawCleared := false
+	for i := 0; i < 10; i++ {
+		select {
+		case msg := <-subCh:
+			if strings.HasPrefix(string(msg), "event: cleared\n") {
+				sawCleared = true
+			}
+		default:
+			i = 10
+		}
+	}
+	if !sawCleared {
+		t.Fatalf("expected SSE event: cleared broadcast")
 	}
 }

@@ -10,7 +10,10 @@ import (
 	"github.com/pinecone889/tg-username-checker/internal/model"
 )
 
-const fourCharAuctionSuffix = " | Только аукцион/покупка на Fragment (бесплатной регистрации 4-символьных нет)"
+const (
+	fourCharAuctionSuffix = " | Только аукцион/покупка на Fragment (бесплатной регистрации 4-символьных нет)"
+	softBlockDetails      = "Fragment вернул пустую страницу / редирект на главную (soft rate-limit прокси)"
+)
 
 var cloudflareMarkers = []string{
 	"cf-browser-verification",
@@ -74,12 +77,18 @@ func ParseResponse(httpStatus int, finalURL string, body string, username string
 		hasBanned := strings.Contains(strings.ToLower(row), "tm-status-banned")
 		status, details = mapStatusMatches(matches, hasBanned, row)
 	} else if isQueryRedirect {
+		if !hasAnyStatusOrRow(body, lowerBody) && isFragmentEmptyShell(lowerBody) {
+			return model.StatusRateLimited, softBlockDetails
+		}
 		snippet := compactSnippet(body, 120)
 		if snippet == "" {
 			return model.StatusUnknown, fmt.Sprintf("no exact row for @%s on query page", target)
 		}
 		return model.StatusUnknown, fmt.Sprintf("no exact row for @%s on query page: %s", target, snippet)
 	} else {
+		if !hasAnyStatusOrRow(body, lowerBody) && (isRootPath(finalURL) || isFragmentEmptyShell(lowerBody)) {
+			return model.StatusRateLimited, softBlockDetails
+		}
 		// On direct /username/{u} pages, inspect the header section before any
 		// similar-usernames table so neighboring rows never pollute the result.
 		headerScope := body
@@ -98,6 +107,33 @@ func ParseResponse(httpStatus int, finalURL string, body string, username string
 		details += fourCharAuctionSuffix
 	}
 	return status, details
+}
+
+func hasAnyStatusOrRow(body, lowerBody string) bool {
+	return reAnyStatus.MatchString(body) || strings.Contains(lowerBody, "data-username=")
+}
+
+func isRootPath(rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if u.Query().Has("query") {
+		return false
+	}
+	return u.Path == "" || u.Path == "/"
+}
+
+func isFragmentEmptyShell(lowerBody string) bool {
+	if strings.Contains(lowerBody, "connect ton") {
+		return true
+	}
+	return strings.Contains(lowerBody, "fragment") &&
+		strings.Contains(lowerBody, "usernames") &&
+		strings.Contains(lowerBody, "numbers")
 }
 
 func containsCloudflareMarker(lowerBody string) bool {
@@ -160,37 +196,41 @@ func findStatusMatches(scope string, headerOnly bool) []statusMatch {
 
 func mapStatusMatches(matches []statusMatch, hasBanned bool, fallbackScope string) (model.Status, string) {
 	// Prefer explicit non-banned status tokens first so Sold + BANNED maps to
-	// SOLD ("Sold (BANNED on Fragment)") instead of standalone BLOCKED.
+	// SOLD ("Продан и заблокирован на Fragment (Sold / BANNED)") instead of standalone BLOCKED.
 	for _, m := range matches {
 		lowerText := strings.ToLower(m.text)
 		switch m.class {
 		case "tm-status-avail":
-			label := m.text
-			if label == "" {
-				label = "Available"
+			switch lowerText {
+			case "", "available":
+				return model.StatusAuction, "Аукцион Fragment (Available)"
+			case "on auction":
+				return model.StatusAuction, "Идёт аукцион Fragment (On auction)"
+			case "for sale":
+				return model.StatusAuction, "Продаётся на Fragment (For sale)"
+			default:
+				return model.StatusAuction, fmt.Sprintf("Аукцион Fragment (%s)", m.text)
 			}
-			return model.StatusAuction, label
 		case "tm-status-taken":
-			label := m.text
-			if label == "" {
-				label = "Taken"
+			if lowerText == "" || lowerText == "taken" {
+				return model.StatusTaken, "Занят в Telegram (Fragment: Taken)"
 			}
-			return model.StatusTaken, label
+			return model.StatusTaken, fmt.Sprintf("Занят в Telegram (Fragment: %s)", m.text)
 		case "tm-status-unavail":
 			if strings.Contains(lowerText, "sold") {
 				if hasBanned {
-					return model.StatusSold, "Sold (BANNED on Fragment)"
+					return model.StatusSold, "Продан и заблокирован на Fragment (Sold / BANNED)"
 				}
-				return model.StatusSold, "Sold"
+				return model.StatusSold, "Продан на Fragment (Sold)"
 			}
 			if strings.Contains(lowerText, "unavailable") {
-				return model.StatusAvailable, "Unavailable"
+				return model.StatusAvailable, "Fragment: не выставлен (Unavailable)"
 			}
 		}
 	}
 
 	if hasBanned {
-		return model.StatusBlocked, "BANNED on Fragment"
+		return model.StatusBlocked, "Заблокирован на Fragment (BANNED)"
 	}
 
 	snippet := compactSnippet(fallbackScope, 120)

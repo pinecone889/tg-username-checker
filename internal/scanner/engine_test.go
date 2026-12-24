@@ -68,6 +68,32 @@ func soldHTML() string {
 	return `<div class="tm-section-header-status tm-status-unavail">Sold</div>`
 }
 
+func softBlockShellHTML() string {
+	return `<html><body><header>Fragment Usernames Numbers Gifts Stars Premium Ads Connect Telegram Connect TON</header></body></html>`
+}
+
+func tmeEmptyHTML(username string) string {
+	return fmt.Sprintf(`<html><head><meta name="robots" content="noindex, nofollow"></head><body><i class="tgme_icon_user"></i><div class="tgme_page_description">If you have Telegram, you can contact @%s right away.</div></body></html>`, username)
+}
+
+func tmeTakenHTML(title, extra string) string {
+	return fmt.Sprintf(`<html><body><div class="tgme_page_title"><span>%s</span></div><div class="tgme_page_extra">%s</div></body></html>`, title, extra)
+}
+
+func newMockTmeServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	if handler == nil {
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			user := strings.TrimPrefix(r.URL.Path, "/")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(tmeEmptyHTML(user)))
+		}
+	}
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func TestEngineRetry429NoDeadlock(t *testing.T) {
 	store, exporter, mgr := newTestEnv(t)
 
@@ -98,12 +124,14 @@ func TestEngineRetry429NoDeadlock(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	tmeSrv := newMockTmeServer(t, nil)
 	baseGoroutines := runtime.NumGoroutine()
 	eng := NewEngine(Options{
 		Store:          store,
 		Exporter:       exporter,
 		ProxyMgr:       mgr,
 		BaseURL:        srv.URL,
+		TmeBaseURL:     tmeSrv.URL,
 		RetryBaseDelay: 20 * time.Millisecond,
 		ExportInterval: 50 * time.Millisecond,
 	})
@@ -171,11 +199,13 @@ func TestEngineStopWhilePausedAndMidScan(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	tmeSrv := newMockTmeServer(t, nil)
 	eng := NewEngine(Options{
 		Store:          store,
 		Exporter:       exporter,
 		ProxyMgr:       mgr,
 		BaseURL:        srv.URL,
+		TmeBaseURL:     tmeSrv.URL,
 		RetryBaseDelay: 5 * time.Second,
 	})
 
@@ -248,11 +278,13 @@ func TestEngineRescanUpdatesSQLiteStatsAndExports(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	tmeSrv := newMockTmeServer(t, nil)
 	eng := NewEngine(Options{
-		Store:    store,
-		Exporter: exporter,
-		ProxyMgr: mgr,
-		BaseURL:  srv.URL,
+		Store:      store,
+		Exporter:   exporter,
+		ProxyMgr:   mgr,
+		BaseURL:    srv.URL,
+		TmeBaseURL: tmeSrv.URL,
 	})
 
 	if _, _, _, err := eng.Start(model.ScanConfig{
@@ -355,11 +387,13 @@ func TestEngineInvalidAndSkipChecked(t *testing.T) {
 		t.Fatalf("seed upsert: %v", err)
 	}
 
+	tmeSrv := newMockTmeServer(t, nil)
 	eng := NewEngine(Options{
-		Store:    store,
-		Exporter: exporter,
-		ProxyMgr: mgr,
-		BaseURL:  srv.URL,
+		Store:      store,
+		Exporter:   exporter,
+		ProxyMgr:   mgr,
+		BaseURL:    srv.URL,
+		TmeBaseURL: tmeSrv.URL,
 	})
 
 	queued, skipped, invalid, err := eng.Start(model.ScanConfig{
@@ -414,6 +448,7 @@ func TestEngineProxyMaskingAndQuarantine(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	tmeSrv := newMockTmeServer(t, nil)
 	var logs []string
 	var logMu sync.Mutex
 	eng := NewEngine(Options{
@@ -421,6 +456,7 @@ func TestEngineProxyMaskingAndQuarantine(t *testing.T) {
 		Exporter:       exporter,
 		ProxyMgr:       mgr,
 		BaseURL:        srv.URL,
+		TmeBaseURL:     tmeSrv.URL,
 		RetryBaseDelay: 10 * time.Millisecond,
 		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
 			return &http.Client{Timeout: timeout}, nil
@@ -472,6 +508,7 @@ func TestEngineNoDirectFallbackWhenProxyPoolExhausted(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	tmeSrv := newMockTmeServer(t, nil)
 	// Case 1: custom mode with empty proxy pool must never dial direct.
 	mgr.SetMode(model.ProxyModeCustom)
 	eng := NewEngine(Options{
@@ -479,6 +516,7 @@ func TestEngineNoDirectFallbackWhenProxyPoolExhausted(t *testing.T) {
 		Exporter:       exporter,
 		ProxyMgr:       mgr,
 		BaseURL:        srv.URL,
+		TmeBaseURL:     tmeSrv.URL,
 		RetryBaseDelay: 5 * time.Millisecond,
 		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
 			return &http.Client{Timeout: timeout}, nil
@@ -607,6 +645,7 @@ func TestEngineKillSwitchWithRealHTTPProxy(t *testing.T) {
 	}
 	mgr.SetMode(model.ProxyModeCustom)
 
+	tmeSrv := newMockTmeServer(t, nil)
 	var logMu sync.Mutex
 	var logs []model.LogEntry
 	eng := NewEngine(Options{
@@ -614,6 +653,7 @@ func TestEngineKillSwitchWithRealHTTPProxy(t *testing.T) {
 		Exporter:       exporter,
 		ProxyMgr:       mgr,
 		BaseURL:        targetSrv.URL,
+		TmeBaseURL:     tmeSrv.URL,
 		RetryBaseDelay: 5 * time.Millisecond,
 		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
 			if p == nil {
@@ -701,5 +741,110 @@ func TestEngineKillSwitchWithRealHTTPProxy(t *testing.T) {
 	}
 	if proxyHits.Load() != 2 || directHits.Load() != 0 {
 		t.Fatalf("rescan leaked request: proxyHits=%d directHits=%d", proxyHits.Load(), directHits.Load())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestEngineSoftBlockRetryAndTmeCrossVerification(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	// Load 2 proxies: proxy1 always returns Fragment empty-shell soft-block, proxy2 is healthy.
+	parsed, _, _ := mgr.LoadCustom("http://203.0.113.10:8080\nhttp://203.0.113.11:8080", "http")
+	if parsed != 2 {
+		t.Fatalf("expected 2 proxies, got %d", parsed)
+	}
+	mgr.SetMode(model.ProxyModeCustom)
+
+	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := strings.TrimPrefix(r.URL.Path, "/username/")
+		if r.Header.Get("X-Test-Proxy") == "proxy1" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(softBlockShellHTML()))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML(user)))
+	}))
+	defer fragSrv.Close()
+
+	// t.me returns TAKEN for "ibiza" and EMPTY for "realfree1".
+	tmeSrv := newMockTmeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		user := strings.TrimPrefix(r.URL.Path, "/")
+		w.WriteHeader(http.StatusOK)
+		if user == "ibiza" {
+			_, _ = w.Write([]byte(tmeTakenHTML("Ibiza", "2 members")))
+			return
+		}
+		_, _ = w.Write([]byte(tmeEmptyHTML(user)))
+	})
+
+	var proxy1Calls atomic.Int32
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        fragSrv.URL,
+		TmeBaseURL:     tmeSrv.URL,
+		RetryBaseDelay: 5 * time.Millisecond,
+		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+			tag := "proxy2"
+			if p != nil && p.Host == "203.0.113.10" {
+				tag = "proxy1"
+			}
+			return &http.Client{
+				Timeout: timeout,
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					clone := req.Clone(req.Context())
+					clone.Header.Set("X-Test-Proxy", tag)
+					if tag == "proxy1" {
+						proxy1Calls.Add(1)
+					}
+					return http.DefaultTransport.RoundTrip(clone)
+				}),
+			}, nil
+		},
+	})
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"ibiza", "realfree1", "realfree2"},
+		Concurrency: 1,
+		MaxRetries:  4,
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	ibiza, err := store.GetByUsername(context.Background(), "ibiza")
+	if err != nil || ibiza == nil {
+		t.Fatalf("get ibiza: res=%+v err=%v", ibiza, err)
+	}
+	if ibiza.Status != model.StatusTaken || !strings.Contains(ibiza.Details, "Ibiza") {
+		t.Fatalf("expected ibiza TAKEN with t.me summary, got %+v", ibiza)
+	}
+
+	free, err := store.GetByUsername(context.Background(), "realfree1")
+	if err != nil || free == nil {
+		t.Fatalf("get realfree1: res=%+v err=%v", free, err)
+	}
+	if free.Status != model.StatusAvailable || !strings.Contains(free.Details, "t.me:") {
+		t.Fatalf("expected realfree1 AVAILABLE with t.me details, got %+v", free)
+	}
+
+	// ibiza must NOT appear in available.txt!
+	txt, err := os.ReadFile(filepath.Join(exporter.Dir(), "available.txt"))
+	if err != nil {
+		t.Fatalf("read available.txt: %v", err)
+	}
+	if string(txt) != "realfree1\nrealfree2\n" {
+		t.Fatalf("expected only realfree1 & realfree2 in available.txt, got %q", string(txt))
+	}
+
+	// Soft-blocked proxy1 must be quarantined after 2 consecutive soft rate-limit responses.
+	ps := mgr.Stats()
+	if ps.Quarantined != 1 {
+		t.Fatalf("expected 1 quarantined proxy after 2 soft-block shells, got %+v (proxy1Calls=%d)", ps, proxy1Calls.Load())
 	}
 }

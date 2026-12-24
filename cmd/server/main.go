@@ -63,6 +63,9 @@ func main() {
 			OnProxyStats: func(ps model.ProxyStats) {
 				hub.Broadcast("proxy_stats", ps)
 			},
+			OnCleared: func(deleted int64, st model.ScanStats) {
+				hub.Broadcast("cleared", map[string]any{"deleted": deleted, "stats": st})
+			},
 			OnLog: func(entry model.LogEntry) {
 				hub.Broadcast("log", entry)
 			},

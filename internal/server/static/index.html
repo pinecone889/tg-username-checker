@@ -775,6 +775,17 @@
   tbody tr:hover { background: rgba(56, 189, 248, 0.045); }
   .cell-mono { font-family: var(--font-mono); font-size: 12px; white-space: nowrap; }
   .cell-user { font-family: var(--font-mono); font-weight: 600; white-space: nowrap; }
+  .user-links {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+  .user-links a { color: var(--text-dim); }
+  .user-links a:hover { color: var(--accent); }
+  .user-links-sep { color: var(--border-strong); user-select: none; }
   .cell-details {
     max-width: 360px;
     color: var(--text-muted);
@@ -968,7 +979,7 @@
               <div class="btn-row">
                 <input id="usernamesFile" class="hidden-file" type="file" accept=".txt,text/plain">
                 <button type="button" id="btnUploadUsernames" class="btn btn-xs">Загрузить .txt</button>
-                <button type="button" id="btnClearUsernames" class="btn btn-xs btn-ghost">Очистить</button>
+                <button type="button" id="btnClearInput" class="btn btn-xs btn-ghost">Очистить поле</button>
               </div>
             </div>
             <textarea id="usernamesInput" rows="5" spellcheck="false" placeholder="@example_name&#10;myname1, myname2&#10;alpha beta"></textarea>
@@ -1230,6 +1241,7 @@
           <a class="btn btn-sm" href="/api/export/available.txt" download="available.txt">Скачать AVAILABLE (.txt)</a>
           <a class="btn btn-sm" href="/api/export/results.csv" download="results.csv">Скачать всё (.csv)</a>
           <a class="btn btn-sm" href="/api/export/results.json" download="results.json">JSON</a>
+          <button type="button" id="btnClearResults" class="btn btn-sm btn-danger">Очистить историю</button>
         </div>
       </div>
       <div class="card-body">
@@ -1359,7 +1371,8 @@
     searchTimer: null,
     rescanning: new Set(),
     proxyBusy: false,
-    genBusy: false
+    genBusy: false,
+    clearingHistory: false
   };
 
   function emptyStats() {
@@ -1643,6 +1656,7 @@
     const btnStart = $('btnStart');
     const btnPause = $('btnPauseResume');
     const btnStop = $('btnStop');
+    const btnClearResults = $('btnClearResults');
 
     if (s === 'idle') {
       btnStart.disabled = false;
@@ -1663,6 +1677,10 @@
       btnStart.disabled = true;
       btnPause.disabled = true;
       btnStop.disabled = true;
+    }
+
+    if (btnClearResults) {
+      btnClearResults.disabled = (s !== 'idle') || state.clearingHistory;
     }
 
     updateConcurrencyWarning();
@@ -1817,9 +1835,11 @@
     const rawUser = String(r.username || '').replace(/^@+/, '');
     const userLower = rawUser.toLowerCase();
     const status = String(r.status || 'UNKNOWN');
-    const fragURL = 'https://fragment.com/username/' + encodeURIComponent(userLower);
+    const encodedUser = encodeURIComponent(userLower);
+    const fragURL = 'https://fragment.com/username/' + encodedUser;
+    const tmeURL = 'https://t.me/' + encodedUser;
 
-    const userCellChildren = [
+    const userMainChildren = [
       el('a', {
         href: fragURL,
         target: '_blank',
@@ -1828,16 +1848,36 @@
       })
     ];
     if (r.is_four_char) {
-      userCellChildren.push(el('span', { className: 'badge-4char', text: '4-char' }));
+      userMainChildren.push(el('span', { className: 'badge-4char', text: '4-char' }));
     }
+
+    const userCellChildren = [
+      el('div', null, userMainChildren),
+      el('div', { className: 'user-links' }, [
+        el('a', {
+          href: fragURL,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: 'Fragment'
+        }),
+        el('span', { className: 'user-links-sep', text: '·' }),
+        el('a', {
+          href: tmeURL,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: 't.me'
+        })
+      ])
+    ];
 
     const detailsChildren = [];
     const baseDetails = r.details ? String(r.details) : '—';
+    const baseDetailsLower = baseDetails.toLowerCase();
     detailsChildren.push(el('span', { text: baseDetails }));
-    if (status === 'AVAILABLE') {
+    if (status === 'AVAILABLE' && !baseDetailsLower.includes('t.me:') && !baseDetailsLower.includes('проверьте в telegram')) {
       detailsChildren.push(el('span', { className: 'cell-hint cell-hint-ok', text: FRAGMENT_HINT }));
     }
-    if (r.is_four_char && !baseDetails.toLowerCase().includes('бесплатн')) {
+    if (r.is_four_char && !baseDetailsLower.includes('бесплатн')) {
       detailsChildren.push(el('span', { className: 'cell-hint cell-hint-warn', text: FOUR_CHAR_HINT }));
     }
 
@@ -2041,6 +2081,42 @@
       const entry = safeParseJSON(ev.data);
       if (entry) appendLog(entry);
     });
+
+    es.addEventListener('cleared', (ev) => {
+      const data = safeParseJSON(ev.data);
+      clearLocalResults(data && data.stats ? data.stats : emptyStats());
+    });
+  }
+
+  function clearLocalResults(nextStats) {
+    state.resultsMap.clear();
+    state.resultsOrder = [];
+    state.serverTotal = 0;
+    state.loadedOffset = 0;
+    state.rescanning.clear();
+    state.stats = nextStats || emptyStats();
+    renderStats();
+    renderResultsTable();
+  }
+
+  async function handleClearHistory() {
+    if (state.clearingHistory || state.scanState !== 'idle') return;
+    const ok = window.confirm('Удалить всю историю проверок из SQLite и очистить файлы экспорта (available.txt, results.csv, results.json)?');
+    if (!ok) return;
+
+    state.clearingHistory = true;
+    renderScanState();
+    try {
+      const data = await apiPostJSON('/api/results/clear', {});
+      clearLocalResults(data && data.stats ? data.stats : emptyStats());
+      const deleted = Number(data && data.deleted) || 0;
+      toast('История очищена (удалено записей: ' + deleted + ')', 'ok');
+    } catch (err) {
+      toast('Не удалось очистить историю: ' + err.message, 'err');
+    } finally {
+      state.clearingHistory = false;
+      renderScanState();
+    }
   }
 
   function scheduleSSEReconnect() {
@@ -2411,9 +2487,12 @@
       }
     });
 
-    $('btnClearUsernames').addEventListener('click', () => {
+    $('btnClearInput').addEventListener('click', () => {
       $('usernamesInput').value = '';
+      $('usernamesFile').value = '';
+      $('genStatus').textContent = '';
       updateInputCounter();
+      toast('Поле ввода очищено', 'info', 2500);
     });
 
     document.querySelectorAll('.preset-btn').forEach((btn) => {
@@ -2470,6 +2549,7 @@
     $('btnStop').addEventListener('click', handleStop);
 
     $('btnCopyAvailable').addEventListener('click', handleCopyAvailable);
+    $('btnClearResults').addEventListener('click', handleClearHistory);
     $('btnLoadMore').addEventListener('click', () => loadResultsFromServer(true));
     $('btnRefreshResults').addEventListener('click', () => loadResultsFromServer(false));
     $('btnClearLog').addEventListener('click', clearLogs);

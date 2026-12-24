@@ -8,11 +8,11 @@ Go backend (`modernc.org/sqlite`, zero CGo) with an embedded Russian single-page
 | --- | --- |
 | `go.mod`, `go.sum`, `internal/model/types.go`, `.gitignore`, `.devcontainer/devcontainer.json`, `README.md`, `AGENTS.md` | Module, canonical JSON/domain types, devcontainer, docs |
 | `internal/validator/` | Telegram username rules (5-32 free, optional 4-char Fragment-only), input cleanup and dedup |
-| `internal/fragment/` | Fragment.com 2026 HTML parser, SOCKS4/4a dialer, strict-TLS HTTP client |
+| `internal/fragment/` | Fragment.com 2026 HTML parser (soft-block detection), `t.me` Stage 2 cross-verifier, SOCKS4/4a dialer, strict-TLS HTTP client |
 | `internal/generator/` | Procedural username generator (`cv`, `vc`, `mixed`) with `skipFn` |
 | `internal/proxies/` | Multi-format proxy parser (masked display, SSRF/loopback rejection) and pool manager |
-| `internal/storage/` | Pure-Go SQLite store (WAL, `MaxOpenConns(1)`) and atomic TXT/CSV/JSON exporter |
-| `internal/scanner/` | Engine state machine (`idle`, `running`, `paused`, `stopping`), dynamic retry queue, `Rescan` |
+| `internal/storage/` | Pure-Go SQLite store (WAL, `MaxOpenConns(1)`, `ClearAll`) and atomic TXT/CSV/JSON exporter |
+| `internal/scanner/` | Engine state machine (`idle`, `running`, `paused`, `stopping`), dynamic retry queue, `Rescan`, `ClearHistory` |
 | `internal/server/` | Embedded SPA, HTTP API, non-blocking SSE hub |
 | `internal/server/static/index.html` | Single-file Russian GUI (vanilla JS, DOM nodes built with `document.createElement` and `textContent`) |
 | `cmd/server/main.go` | Entry point (`HOST`, `PORT`, `DATA_DIR`, `EXPORT_DIR`) and graceful shutdown |
@@ -25,7 +25,8 @@ Go backend (`modernc.org/sqlite`, zero CGo) with an embedded Russian single-page
   - Keep scanner retries in an unbounded mutex-protected slice queue (`jobQueue` with delayed `readyAt` and a wake broadcast channel). Never push retries synchronously into a bounded worker channel.
   - Guard `HealthCheck` with `m.checking` under `m.mu` so overlapping calls return current stats instead of spawning duplicate pools.
   - Select on `ctx.Done()` in pause gates and retry waits so `Stop()` while paused exits cleanly.
-  - Call hooks (`OnResult`, `OnStats`, `OnProxyStats`, `onProgress`), SQLite I/O, and HTTP requests outside mutexes.
+  - Call hooks (`OnResult`, `OnStats`, `OnProxyStats`, `OnCleared`, `onProgress`), SQLite I/O, and HTTP requests outside mutexes.
+  - Keep lock ordering strict: `opMu` before `mu` (`ClearHistory` holds `opMu.Lock()` and checks `e.state != ScanStateIdle` / `e.clearing`; `Rescan` holds `opMu.RLock()`).
   - Give SSE subscribers buffered channels (256 slots) and drop events for slow readers so the engine keeps running.
   - Open SQLite with WAL mode, `busy_timeout=5000`, `synchronous=NORMAL`, and `MaxOpenConns(1)` / `MaxIdleConns(1)`.
 - **Export consistency.** `Rescan` updates SQLite, decrements the old and increments the new in-memory session status count, and rewrites `available.txt`, `results.csv`, and `results.json`.
@@ -34,12 +35,13 @@ Go backend (`modernc.org/sqlite`, zero CGo) with an embedded Russian single-page
 
 - `GET /`: embedded `index.html` (`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`)
 - `GET /api/health`: `{status, version, codespaces, scanning, state}`
-- `GET /api/events`: SSE stream sending initial `snapshot`, then `result`, `stats`, `proxy_stats`, `log`
+- `GET /api/events`: SSE stream sending initial `snapshot`, then `result`, `stats`, `proxy_stats`, `cleared`, `log`
 - `POST /api/generate`: `{min_len, max_len, count, style, prefix, suffix, alphabet, include_digits, include_underscore, include_4char, skip_checked}` -> `{usernames, generated, skipped_checked}`
 - `POST /api/scan/start`: `{usernames_text, concurrency, jitter_min_ms, jitter_max_ms, include_4char, skip_checked, max_retries, proxy_mode}` -> `{started, queued, skipped_checked, invalid_count}`
 - `POST /api/scan/pause`, `POST /api/scan/resume`, `POST /api/scan/stop`, `GET /api/scan/status`
 - `POST /api/rescan`: `{username, include_4char}` -> `CheckResult`
 - `GET /api/results?status=&q=&limit=500&offset=0`: `{items, total, stats}`
+- `POST /api/results/clear`: clears SQLite, resets session stats and exports, emits SSE `cleared` -> `{cleared, deleted, stats}` (returns `409 Conflict` while a scan is active)
 - `POST /api/proxies/load`: JSON `{text, default_scheme}` or `multipart/form-data` (`file`, `default_scheme`) -> `{parsed, rejected, duplicates, proxy_stats}`
 - `POST /api/proxies/fetch`: `{health_check, limit, timeout_ms}` -> `{fetched, proxy_stats}`
 - `POST /api/proxies/check`: `{limit, timeout_ms}` -> `{proxy_stats}`
@@ -52,14 +54,16 @@ Go backend (`modernc.org/sqlite`, zero CGo) with an embedded Russian single-page
 1. Evaluate HTTP status before HTML parsing: `429` -> `RATE_LIMITED`, `403`/`503` -> `BLOCKED`, other non-200 -> `ERROR`.
 2. Evaluate Cloudflare markers case-insensitively before Fragment HTML parsing (`cf-browser-verification`, `challenge-platform`, `just a moment...`, `attention required! | cloudflare`, `cf-turnstile`) -> `BLOCKED` (`Cloudflare challenge`).
 3. On `/?query=` redirects (or whenever an exact `data-username="@{username}"` row exists), isolate only that `<tr>...</tr>` row so neighboring search results never trigger false `AUCTION` or `TAKEN`.
-4. Status mapping:
+4. Status mapping (all with rich Russian `details`, never bare `Unavailable`):
    - `tm-status-avail` (`Available`, `On auction`, `For sale`) -> `AUCTION`
    - `tm-status-taken` (`Taken`) -> `TAKEN`
    - `tm-status-unavail` (`Sold`) -> `SOLD` (append `BANNED on Fragment` when `tm-status-banned` appears in scope)
    - `tm-status-unavail` (`Unavailable`) -> `AVAILABLE`
    - Standalone `tm-status-banned` -> `BLOCKED` (`BANNED on Fragment`)
+   - Soft-block / empty shell (HTTP 200 with zero `tm-status-*` and zero `data-username=`, and either non-query root `/` or Fragment chrome `connect ton` / `fragment`+`usernames`+`numbers`) -> `RATE_LIMITED` (retried and quarantines proxy after 2 consecutive hits)
    - Unmatched -> `UNKNOWN` with tag-stripped snippet (~120 chars)
-5. When `isFourChar` is true and status is `AVAILABLE` or `AUCTION`, append the Fragment-only auction warning to `details`.
+5. Stage 2 `t.me` cross-check (`CheckUsernameWithTme`): runs only when Stage 1 returns `AVAILABLE` and `tmeBaseURL` is non-empty, reusing the exact caller `*http.Client` (rejects `nil` client, 512 KiB cap, zero cookies/auth). Active `t.me` profile overrides status to `TAKEN` with `t.me` summary; `EMPTY` keeps `AVAILABLE` with combined Fragment + `t.me` guidance.
+6. When `isFourChar` is true and status is `AVAILABLE` or `AUCTION`, append the Fragment-only auction warning to `details`.
 
 ## Security Invariants
 

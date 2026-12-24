@@ -25,7 +25,7 @@ import (
 var embeddedIndexHTML []byte
 
 const (
-	appVersion          = "1.0.0"
+	appVersion          = "1.1.0"
 	maxRequestBodyBytes = 10 << 20 // 10 MiB
 	maxMultipartMemory  = 4 << 20  // 4 MiB
 	defaultResultsLimit = 500
@@ -114,6 +114,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/scan/status", s.handleScanStatus)
 	s.mux.HandleFunc("/api/rescan", s.handleRescan)
 	s.mux.HandleFunc("/api/results", s.handleResults)
+	s.mux.HandleFunc("/api/results/clear", s.handleResultsClear)
 	s.mux.HandleFunc("/api/proxies/load", s.handleProxiesLoad)
 	s.mux.HandleFunc("/api/proxies/fetch", s.handleProxiesFetch)
 	s.mux.HandleFunc("/api/proxies/check", s.handleProxiesCheck)
@@ -450,6 +451,33 @@ func (s *Server) handleResults(w http.ResponseWriter, r *http.Request) {
 		"items": items,
 		"total": total,
 		"stats": s.engineStats(),
+	})
+}
+
+func (s *Server) handleResultsClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	if s.engine == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "scanner unavailable"})
+		return
+	}
+
+	deleted, err := s.engine.ClearHistory(r.Context())
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, scanner.ErrScanActive) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cleared": true,
+		"deleted": deleted,
+		"stats":   s.engineStats(),
 	})
 }
 

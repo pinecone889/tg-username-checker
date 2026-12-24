@@ -29,14 +29,19 @@ const (
 	killSwitchLogMsg      = "Kill Switch сработал: активных прокси не осталось — сканирование остановлено, основной IP не использовался"
 )
 
-// ErrScanInProgress is returned when Start is called while a scan is not idle.
-var ErrScanInProgress = errors.New("scan already in progress")
+var (
+	// ErrScanInProgress is returned when Start is called while a scan is not idle.
+	ErrScanInProgress = errors.New("scan already in progress")
+	// ErrScanActive is returned when ClearHistory is called while a scan is active.
+	ErrScanActive = errors.New("cannot clear history while scan is active")
+)
 
 // Callbacks receives live updates from the engine without holding engine mutexes.
 type Callbacks struct {
 	OnResult     func(model.CheckResult)
 	OnStats      func(model.ScanStats)
 	OnProxyStats func(model.ProxyStats)
+	OnCleared    func(deleted int64, stats model.ScanStats)
 	OnLog        func(model.LogEntry)
 }
 
@@ -46,6 +51,7 @@ type Options struct {
 	Exporter       *storage.Exporter
 	ProxyMgr       *proxies.Manager
 	BaseURL        string
+	TmeBaseURL     string
 	ClientFactory  proxies.ClientFactory
 	RequestTimeout time.Duration
 	RetryBaseDelay time.Duration
@@ -181,13 +187,16 @@ type Engine struct {
 	exporter       *storage.Exporter
 	proxyMgr       *proxies.Manager
 	baseURL        string
+	tmeBaseURL     string
 	clientFactory  proxies.ClientFactory
 	requestTimeout time.Duration
 	retryBaseDelay time.Duration
 	exportInterval time.Duration
 	callbacks      Callbacks
 
+	opMu              sync.RWMutex
 	mu                sync.Mutex
+	clearing          bool
 	state             model.ScanState
 	sessionID         string
 	startedAt         time.Time
@@ -208,6 +217,10 @@ func NewEngine(opts Options) *Engine {
 	baseURL := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = fragment.DefaultBaseURL
+	}
+	tmeBaseURL := strings.TrimRight(strings.TrimSpace(opts.TmeBaseURL), "/")
+	if tmeBaseURL == "" {
+		tmeBaseURL = fragment.DefaultTmeBaseURL
 	}
 	factory := opts.ClientFactory
 	if factory == nil {
@@ -231,6 +244,7 @@ func NewEngine(opts Options) *Engine {
 		exporter:        opts.Exporter,
 		proxyMgr:        opts.ProxyMgr,
 		baseURL:         baseURL,
+		tmeBaseURL:      tmeBaseURL,
 		clientFactory:   factory,
 		requestTimeout:  reqTimeout,
 		retryBaseDelay:  retryBase,
@@ -242,6 +256,14 @@ func NewEngine(opts Options) *Engine {
 			State: model.ScanStateIdle,
 		},
 	}
+}
+
+// SetTmeBaseURL overrides the t.me base URL used for Stage 2 cross-verification.
+// Passing an empty string disables Stage 2 t.me checks.
+func (e *Engine) SetTmeBaseURL(raw string) {
+	e.mu.Lock()
+	e.tmeBaseURL = strings.TrimRight(strings.TrimSpace(raw), "/")
+	e.mu.Unlock()
 }
 
 // State returns the current engine state.
@@ -267,7 +289,7 @@ func (e *Engine) Start(cfg model.ScanConfig) (queued, skippedChecked, invalidCou
 	done := make(chan struct{})
 
 	e.mu.Lock()
-	if e.state != model.ScanStateIdle {
+	if e.state != model.ScanStateIdle || e.clearing {
 		e.mu.Unlock()
 		cancel()
 		return 0, 0, 0, ErrScanInProgress
@@ -566,9 +588,68 @@ func (e *Engine) Stop() model.ScanState {
 	return model.ScanStateIdle
 }
 
+// ClearHistory deletes all stored results, resets in-memory session state and stats,
+// rewrites empty export files, and emits stats/cleared/log events.
+// Serialized with Rescan and rejected with ErrScanActive while a scan is not idle.
+func (e *Engine) ClearHistory(ctx context.Context) (int64, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+
+	e.mu.Lock()
+	if e.state != model.ScanStateIdle {
+		e.mu.Unlock()
+		return 0, ErrScanActive
+	}
+	e.clearing = true
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.clearing = false
+		e.mu.Unlock()
+	}()
+
+	var deleted int64
+	if e.store != nil {
+		var err error
+		deleted, err = e.store.ClearAll(ctx)
+		if err != nil {
+			e.emitLog("ERROR", fmt.Sprintf("Failed to clear SQLite history: %v", err))
+			return 0, err
+		}
+	}
+
+	e.mu.Lock()
+	e.sessionID = ""
+	e.startedAt = time.Time{}
+	e.finishedAt = time.Time{}
+	e.lastExportAt = time.Time{}
+	e.killSwitchTripped = false
+	e.sessionStatuses = make(map[string]model.Status)
+	e.stats = model.ScanStats{State: model.ScanStateIdle}
+	stats := e.snapshotStatsLocked()
+	e.mu.Unlock()
+
+	if e.exporter != nil {
+		if err := e.exporter.WriteAll([]model.CheckResult{}); err != nil {
+			e.emitLog("ERROR", fmt.Sprintf("Failed to clear export files: %v", err))
+			return deleted, err
+		}
+	}
+
+	e.emitStats(stats)
+	if e.callbacks.OnCleared != nil {
+		e.callbacks.OnCleared(deleted, stats)
+	}
+	e.emitLog("INFO", fmt.Sprintf("История очищена: удалено записей %d", deleted))
+	return deleted, nil
+}
+
 // Rescan immediately re-checks a single username, updates SQLite and in-memory
 // session stats, refreshes all export files, and emits live events.
 func (e *Engine) Rescan(ctx context.Context, username string, include4Char bool) (model.CheckResult, error) {
+	e.opMu.RLock()
+	defer e.opMu.RUnlock()
+
 	vr := validator.Validate(username, include4Char)
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
@@ -658,7 +739,10 @@ func (e *Engine) executeCheck(
 		}
 		retryable = true
 	} else {
-		res = fragment.CheckUsername(ctx, client, e.baseURL, username, isFourChar)
+		e.mu.Lock()
+		tmeBase := e.tmeBaseURL
+		e.mu.Unlock()
+		res = fragment.CheckUsernameWithTme(ctx, client, e.baseURL, tmeBase, username, isFourChar)
 		res.ProxyUsed = proxyDisp
 		retryable = isRetryableStatus(res)
 	}
