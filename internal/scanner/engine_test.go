@@ -1,0 +1,705 @@
+package scanner
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pinecone889/tg-username-checker/internal/fragment"
+	"github.com/pinecone889/tg-username-checker/internal/model"
+	"github.com/pinecone889/tg-username-checker/internal/proxies"
+	"github.com/pinecone889/tg-username-checker/internal/storage"
+)
+
+func newTestEnv(t *testing.T) (*storage.Store, *storage.Exporter, *proxies.Manager) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := storage.Open(filepath.Join(dir, "history.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	exporter, err := storage.NewExporter(filepath.Join(dir, "exports"))
+	if err != nil {
+		t.Fatalf("new exporter: %v", err)
+	}
+
+	mgr := proxies.NewManager(func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+		return &http.Client{Timeout: timeout}, nil
+	})
+	return store, exporter, mgr
+}
+
+func waitForIdle(t *testing.T, eng *Engine, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if eng.State() == model.ScanStateIdle {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("engine did not return to idle within %s (state=%s)", timeout, eng.State())
+}
+
+func availHTML(username string) string {
+	return fmt.Sprintf(`<table><tr class="tm-row-selectable" data-username="@%s"><td class="tm-status-unavail">Unavailable</td></tr></table>`, username)
+}
+
+func takenHTML(username string) string {
+	return fmt.Sprintf(`<div class="tm-section-header-status tm-status-taken">Taken</div><div data-username="@%s"></div>`, username)
+}
+
+func soldHTML() string {
+	return `<div class="tm-section-header-status tm-status-unavail">Sold</div>`
+}
+
+func TestEngineRetry429NoDeadlock(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	var attempts sync.Map
+	var firstWave atomic.Int32
+	allHit429 := make(chan struct{})
+	var closeOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := strings.TrimPrefix(r.URL.Path, "/username/")
+		v, _ := attempts.LoadOrStore(user, &atomic.Int32{})
+		n := v.(*atomic.Int32).Add(1)
+		if n == 1 {
+			if firstWave.Add(1) == 30 {
+				closeOnce.Do(func() { close(allHit429) })
+			}
+			// Wait briefly so all 30 workers hit 429 concurrently.
+			select {
+			case <-allHit429:
+			case <-time.After(500 * time.Millisecond):
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte("too many requests"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML(user)))
+	}))
+	defer srv.Close()
+
+	baseGoroutines := runtime.NumGoroutine()
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        srv.URL,
+		RetryBaseDelay: 20 * time.Millisecond,
+		ExportInterval: 50 * time.Millisecond,
+	})
+
+	users := make([]string, 30)
+	for i := range users {
+		users[i] = fmt.Sprintf("user%02da", i)
+	}
+
+	queued, skipped, invalid, err := eng.Start(model.ScanConfig{
+		Usernames:   users,
+		Concurrency: 30,
+		JitterMinMS: 0,
+		JitterMaxMS: 0,
+		MaxRetries:  2,
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if queued != 30 || skipped != 0 || invalid != 0 {
+		t.Fatalf("unexpected start counts: queued=%d skipped=%d invalid=%d", queued, skipped, invalid)
+	}
+
+	waitForIdle(t, eng, 10*time.Second)
+
+	stats := eng.Stats()
+	if stats.Processed != 30 || stats.Available != 30 || stats.RateLimited != 0 {
+		t.Fatalf("unexpected stats after retry: %+v", stats)
+	}
+
+	all, err := store.GetAll(context.Background())
+	if err != nil {
+		t.Fatalf("get all: %v", err)
+	}
+	if len(all) != 30 {
+		t.Fatalf("expected 30 rows in SQLite, got %d", len(all))
+	}
+
+	txtBytes, err := os.ReadFile(filepath.Join(exporter.Dir(), "available.txt"))
+	if err != nil {
+		t.Fatalf("read available.txt: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(txtBytes)), "\n")
+	if len(lines) != 30 {
+		t.Fatalf("expected 30 lines in available.txt, got %d", len(lines))
+	}
+
+	// Allow HTTP transport goroutines a moment to settle.
+	time.Sleep(50 * time.Millisecond)
+	if after := runtime.NumGoroutine(); after > baseGoroutines+10 {
+		t.Fatalf("possible goroutine leak: before=%d after=%d", baseGoroutines, after)
+	}
+}
+
+func TestEngineStopWhilePausedAndMidScan(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(15 * time.Millisecond)
+		user := strings.TrimPrefix(r.URL.Path, "/username/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML(user)))
+	}))
+	defer srv.Close()
+
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        srv.URL,
+		RetryBaseDelay: 5 * time.Second,
+	})
+
+	users := make([]string, 40)
+	for i := range users {
+		users[i] = fmt.Sprintf("pause%02da", i)
+	}
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   users,
+		Concurrency: 4,
+		JitterMinMS: 50,
+		JitterMaxMS: 100,
+		MaxRetries:  2,
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	time.Sleep(30 * time.Millisecond)
+	if st := eng.Pause(); st != model.ScanStatePaused {
+		t.Fatalf("expected paused, got %s", st)
+	}
+
+	done := make(chan model.ScanState, 1)
+	go func() {
+		done <- eng.Stop()
+	}()
+
+	select {
+	case st := <-done:
+		if st != model.ScanStateIdle {
+			t.Fatalf("expected idle after stop, got %s", st)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop() deadlocked while paused")
+	}
+
+	// Second scan stopped while actively running mid-scan (including retry sleep).
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   users,
+		Concurrency: 4,
+		JitterMinMS: 200,
+		JitterMaxMS: 400,
+		MaxRetries:  3,
+	}); err != nil {
+		t.Fatalf("second start: %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if st := eng.Stop(); st != model.ScanStateIdle {
+		t.Fatalf("expected idle after mid-scan stop, got %s", st)
+	}
+}
+
+func TestEngineRescanUpdatesSQLiteStatsAndExports(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	var mu sync.Mutex
+	responses := map[string]string{
+		"alpha1": takenHTML("alpha1"),
+		"beta22": availHTML("beta22"),
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := strings.TrimPrefix(r.URL.Path, "/username/")
+		mu.Lock()
+		body := responses[user]
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	eng := NewEngine(Options{
+		Store:    store,
+		Exporter: exporter,
+		ProxyMgr: mgr,
+		BaseURL:  srv.URL,
+	})
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"alpha1", "beta22"},
+		Concurrency: 2,
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	st := eng.Stats()
+	if st.Taken != 1 || st.Available != 1 || st.Processed != 2 {
+		t.Fatalf("initial stats mismatch: %+v", st)
+	}
+
+	// Flip alpha1: TAKEN -> AVAILABLE
+	mu.Lock()
+	responses["alpha1"] = availHTML("alpha1")
+	mu.Unlock()
+
+	res, err := eng.Rescan(context.Background(), "alpha1", false)
+	if err != nil {
+		t.Fatalf("rescan alpha1: %v", err)
+	}
+	if res.Status != model.StatusAvailable {
+		t.Fatalf("expected alpha1 AVAILABLE, got %s", res.Status)
+	}
+
+	st = eng.Stats()
+	if st.Taken != 0 || st.Available != 2 || st.Processed != 2 {
+		t.Fatalf("stats after alpha1 rescan mismatch: %+v", st)
+	}
+
+	stored, err := store.GetByUsername(context.Background(), "alpha1")
+	if err != nil || stored == nil || stored.Status != model.StatusAvailable {
+		t.Fatalf("sqlite alpha1 mismatch: res=%+v err=%v", stored, err)
+	}
+
+	txt, err := os.ReadFile(filepath.Join(exporter.Dir(), "available.txt"))
+	if err != nil {
+		t.Fatalf("read available.txt: %v", err)
+	}
+	if string(txt) != "alpha1\nbeta22\n" {
+		t.Fatalf("unexpected available.txt: %q", string(txt))
+	}
+
+	// Flip beta22: AVAILABLE -> SOLD
+	mu.Lock()
+	responses["beta22"] = soldHTML()
+	mu.Unlock()
+
+	res2, err := eng.Rescan(context.Background(), "beta22", false)
+	if err != nil {
+		t.Fatalf("rescan beta22: %v", err)
+	}
+	if res2.Status != model.StatusSold {
+		t.Fatalf("expected beta22 SOLD, got %s", res2.Status)
+	}
+
+	st = eng.Stats()
+	if st.Available != 1 || st.Sold != 1 || st.Processed != 2 {
+		t.Fatalf("stats after beta22 rescan mismatch: %+v", st)
+	}
+
+	txt, err = os.ReadFile(filepath.Join(exporter.Dir(), "available.txt"))
+	if err != nil {
+		t.Fatalf("read available.txt: %v", err)
+	}
+	if string(txt) != "alpha1\n" {
+		t.Fatalf("expected only alpha1 in available.txt, got %q", string(txt))
+	}
+
+	csvBytes, err := os.ReadFile(filepath.Join(exporter.Dir(), "results.csv"))
+	if err != nil || !strings.Contains(string(csvBytes), "beta22,SOLD") {
+		t.Fatalf("results.csv not updated on rescan: err=%v body=%s", err, string(csvBytes))
+	}
+	jsonBytes, err := os.ReadFile(filepath.Join(exporter.Dir(), "results.json"))
+	if err != nil || !strings.Contains(string(jsonBytes), `"SOLD"`) {
+		t.Fatalf("results.json not updated on rescan: err=%v body=%s", err, string(jsonBytes))
+	}
+}
+
+func TestEngineInvalidAndSkipChecked(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		user := strings.TrimPrefix(r.URL.Path, "/username/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML(user)))
+	}))
+	defer srv.Close()
+
+	if err := store.Upsert(context.Background(), model.CheckResult{
+		Username:  "already1",
+		Status:    model.StatusTaken,
+		CheckedAt: time.Now().UTC().Format(time.RFC3339),
+	}, "seed"); err != nil {
+		t.Fatalf("seed upsert: %v", err)
+	}
+
+	eng := NewEngine(Options{
+		Store:    store,
+		Exporter: exporter,
+		ProxyMgr: mgr,
+		BaseURL:  srv.URL,
+	})
+
+	queued, skipped, invalid, err := eng.Start(model.ScanConfig{
+		UsernamesText: "@1badname\nfoo__bar\nabcd\nalready1\nvalidname1",
+		Include4Char:  false,
+		SkipChecked:   true,
+		Concurrency:   2,
+	})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if queued != 1 || skipped != 1 || invalid != 3 {
+		t.Fatalf("unexpected counts: queued=%d skipped=%d invalid=%d", queued, skipped, invalid)
+	}
+
+	waitForIdle(t, eng, 5*time.Second)
+
+	if hits.Load() != 1 {
+		t.Fatalf("expected exactly 1 HTTP request (only validname1), got %d", hits.Load())
+	}
+
+	st := eng.Stats()
+	if st.Invalid != 3 || st.Available != 1 || st.Processed != 4 || st.Total != 4 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+}
+
+func TestEngineProxyMaskingAndQuarantine(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	parsed, rejected, dups := mgr.LoadCustom("http://alice:supersecret@203.0.113.10:8080\nhttp://bob:otherpass@203.0.113.11:8080", "http")
+	if parsed != 2 || rejected != 0 || dups != 0 {
+		t.Fatalf("load custom: parsed=%d rejected=%d dups=%d", parsed, rejected, dups)
+	}
+	mgr.SetMode(model.ProxyModeCustom)
+
+	var mu sync.Mutex
+	var seenProxies []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		n := len(seenProxies)
+		seenProxies = append(seenProxies, r.URL.Path)
+		mu.Unlock()
+		if n < 2 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		user := strings.TrimPrefix(r.URL.Path, "/username/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML(user)))
+	}))
+	defer srv.Close()
+
+	var logs []string
+	var logMu sync.Mutex
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        srv.URL,
+		RetryBaseDelay: 10 * time.Millisecond,
+		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+			return &http.Client{Timeout: timeout}, nil
+		},
+		Callbacks: Callbacks{
+			OnLog: func(entry model.LogEntry) {
+				logMu.Lock()
+				logs = append(logs, entry.Msg)
+				logMu.Unlock()
+			},
+		},
+	})
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"proxytst1"},
+		Concurrency: 1,
+		MaxRetries:  3,
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	res, err := store.GetByUsername(context.Background(), "proxytst1")
+	if err != nil || res == nil {
+		t.Fatalf("get proxytst1: res=%+v err=%v", res, err)
+	}
+	if strings.Contains(res.ProxyUsed, "supersecret") || strings.Contains(res.ProxyUsed, "otherpass") {
+		t.Fatalf("proxy password leaked into ProxyUsed: %q", res.ProxyUsed)
+	}
+	if !strings.Contains(res.ProxyUsed, "***@") {
+		t.Fatalf("expected masked ProxyUsed, got %q", res.ProxyUsed)
+	}
+
+	logMu.Lock()
+	joined := strings.Join(logs, "\n")
+	logMu.Unlock()
+	if strings.Contains(joined, "supersecret") || strings.Contains(joined, "otherpass") {
+		t.Fatalf("proxy password leaked into logs: %s", joined)
+	}
+}
+
+func TestEngineNoDirectFallbackWhenProxyPoolExhausted(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	// Case 1: custom mode with empty proxy pool must never dial direct.
+	mgr.SetMode(model.ProxyModeCustom)
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        srv.URL,
+		RetryBaseDelay: 5 * time.Millisecond,
+		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+			return &http.Client{Timeout: timeout}, nil
+		},
+	})
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"nodirect1"},
+		Concurrency: 2,
+		MaxRetries:  2,
+	}); err != nil {
+		t.Fatalf("start empty pool: %v", err)
+	}
+	waitForIdle(t, eng, 3*time.Second)
+
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 direct hits with empty custom pool, got %d", hits.Load())
+	}
+	res, err := store.GetByUsername(context.Background(), "nodirect1")
+	if err != nil || res == nil || res.Status != model.StatusError || !strings.Contains(res.Details, "Kill Switch") {
+		t.Fatalf("unexpected empty-pool result: res=%+v err=%v", res, err)
+	}
+
+	rescanRes, err := eng.Rescan(context.Background(), "nodirect1", false)
+	if err != nil || rescanRes.Status != model.StatusError || hits.Load() != 0 {
+		t.Fatalf("rescan leaked direct hit or wrong status: res=%+v hits=%d err=%v", rescanRes, hits.Load(), err)
+	}
+
+	// Case 2: 1 proxy gets quarantined after 2x 429; subsequent request hits server 0 more times.
+	parsed, _, _ := mgr.LoadCustom("http://203.0.113.99:8080", "http")
+	if parsed != 1 {
+		t.Fatalf("expected 1 loaded proxy, got %d", parsed)
+	}
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"exhaust1"},
+		Concurrency: 1,
+		MaxRetries:  4,
+	}); err != nil {
+		t.Fatalf("start single proxy: %v", err)
+	}
+	waitForIdle(t, eng, 3*time.Second)
+
+	if hits.Load() != 2 {
+		t.Fatalf("expected exactly 2 hits before quarantine stopped further requests, got %d", hits.Load())
+	}
+	res2, err := store.GetByUsername(context.Background(), "exhaust1")
+	if err != nil || res2 == nil || res2.Status != model.StatusError || !strings.Contains(res2.Details, "Kill Switch") {
+		t.Fatalf("unexpected quarantined result: res=%+v err=%v", res2, err)
+	}
+
+	// Rescan after quarantine must also hit 0 times.
+	rescanRes2, err := eng.Rescan(context.Background(), "exhaust1", false)
+	if err != nil || rescanRes2.Status != model.StatusError || hits.Load() != 2 {
+		t.Fatalf("rescan after quarantine leaked direct hit: res=%+v hits=%d err=%v", rescanRes2, hits.Load(), err)
+	}
+}
+
+func TestEngineKillSwitchWithRealHTTPProxy(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	var proxyHits atomic.Int32
+	var directHits atomic.Int32
+	var proxyForce429 atomic.Bool
+
+	// Mock Fragment target server distinguishes proxy-forwarded traffic via X-Mock-Proxy header.
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Mock-Proxy") == "yes" {
+			proxyHits.Add(1)
+		} else {
+			directHits.Add(1)
+		}
+		if proxyForce429.Load() {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		user := strings.TrimPrefix(r.URL.Path, "/username/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML(user)))
+	}))
+	defer targetSrv.Close()
+
+	// Real local HTTP forward proxy injecting X-Mock-Proxy: yes.
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), nil)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		outReq.Header = r.Header.Clone()
+		outReq.Header.Set("X-Mock-Proxy", "yes")
+		resp, err := http.DefaultTransport.RoundTrip(outReq)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxySrv.Close()
+
+	pu, err := url.Parse(proxySrv.URL)
+	if err != nil {
+		t.Fatalf("parse proxy url: %v", err)
+	}
+	proxyHost, proxyPortStr, err := net.SplitHostPort(pu.Host)
+	if err != nil {
+		t.Fatalf("split proxy host:port: %v", err)
+	}
+	proxyPort, err := strconv.Atoi(proxyPortStr)
+	if err != nil {
+		t.Fatalf("parse proxy port: %v", err)
+	}
+
+	// Keep SSRF rules untouched in proxies.Manager by loading a public placeholder IP,
+	// while routing the real fragment.NewHTTPClient socket to the local mock proxy.
+	parsed, _, _ := mgr.LoadCustom("http://203.0.113.55:8080", "http")
+	if parsed != 1 {
+		t.Fatalf("expected 1 loaded proxy, got %d", parsed)
+	}
+	mgr.SetMode(model.ProxyModeCustom)
+
+	var logMu sync.Mutex
+	var logs []model.LogEntry
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        targetSrv.URL,
+		RetryBaseDelay: 5 * time.Millisecond,
+		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+			if p == nil {
+				t.Error("ClientFactory called with nil proxy in custom mode!")
+				return nil, fmt.Errorf("unexpected nil proxy")
+			}
+			return fragment.NewHTTPClient(&model.ProxyEntry{
+				Scheme: "http",
+				Host:   proxyHost,
+				Port:   proxyPort,
+			}, timeout)
+		},
+		Callbacks: Callbacks{
+			OnLog: func(entry model.LogEntry) {
+				logMu.Lock()
+				logs = append(logs, entry)
+				logMu.Unlock()
+			},
+		},
+	})
+
+	// 1. Working proxy: all 3 usernames traverse the proxy, zero direct hits.
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"proxya1", "proxyb2", "proxyc3"},
+		Concurrency: 2,
+		MaxRetries:  2,
+	}); err != nil {
+		t.Fatalf("start working proxy scan: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	if proxyHits.Load() != 3 || directHits.Load() != 0 {
+		t.Fatalf("working proxy mismatch: proxyHits=%d directHits=%d", proxyHits.Load(), directHits.Load())
+	}
+	st := eng.Stats()
+	if st.Available != 3 || st.Processed != 3 {
+		t.Fatalf("expected 3 AVAILABLE, got %+v", st)
+	}
+
+	// 2. Proxy returns 429 twice -> quarantined -> Kill Switch trips, halts remaining queued jobs, zero direct hits.
+	proxyHits.Store(0)
+	directHits.Store(0)
+	proxyForce429.Store(true)
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"ksone1", "kstwo2", "ksthree3", "ksfour4", "ksfive5"},
+		Concurrency: 1,
+		MaxRetries:  4,
+	}); err != nil {
+		t.Fatalf("start kill-switch scan: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	if proxyHits.Load() != 2 {
+		t.Fatalf("expected exactly 2 proxied hits before quarantine, got %d", proxyHits.Load())
+	}
+	if directHits.Load() != 0 {
+		t.Fatalf("DIRECT IP LEAK: directHits=%d", directHits.Load())
+	}
+	ksStats := eng.Stats()
+	if ksStats.Error != 1 || ksStats.Processed != 1 {
+		t.Fatalf("expected scan to halt immediately with 1 Kill Switch error, got %+v", ksStats)
+	}
+
+	logMu.Lock()
+	foundKSLog := false
+	for _, entry := range logs {
+		if entry.Level == "ERROR" && strings.Contains(entry.Msg, "Kill Switch сработал") {
+			foundKSLog = true
+			break
+		}
+	}
+	logMu.Unlock()
+	if !foundKSLog {
+		t.Fatalf("expected ERROR log with Kill Switch message, got %+v", logs)
+	}
+
+	// Subsequent Rescan must also refuse direct access and report Kill Switch.
+	rescanRes, err := eng.Rescan(context.Background(), "afterks1", false)
+	if err != nil {
+		t.Fatalf("rescan error: %v", err)
+	}
+	if rescanRes.Status != model.StatusError || !strings.Contains(rescanRes.Details, "Kill Switch") {
+		t.Fatalf("unexpected rescan after kill switch: %+v", rescanRes)
+	}
+	if proxyHits.Load() != 2 || directHits.Load() != 0 {
+		t.Fatalf("rescan leaked request: proxyHits=%d directHits=%d", proxyHits.Load(), directHits.Load())
+	}
+}

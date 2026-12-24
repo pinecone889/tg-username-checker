@@ -1,0 +1,2531 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>TG Username Checker — Fragment.com</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --bg-elevated: #0f172a;
+    --surface: #111827;
+    --surface-2: #1a2436;
+    --surface-3: #222f46;
+    --border: #263348;
+    --border-strong: #374a67;
+    --text: #e2e8f0;
+    --text-muted: #94a3b8;
+    --text-dim: #64748b;
+    --accent: #38bdf8;
+    --accent-hover: #0ea5e9;
+    --accent-soft: rgba(56, 189, 248, 0.14);
+    --green: #10b981;
+    --green-soft: rgba(16, 185, 129, 0.14);
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.14);
+    --orange: #fb923c;
+    --orange-soft: rgba(251, 146, 60, 0.15);
+    --red: #ef4444;
+    --red-soft: rgba(239, 68, 68, 0.15);
+    --rose: #f43f5e;
+    --rose-soft: rgba(244, 63, 94, 0.15);
+    --violet: #a78bfa;
+    --violet-soft: rgba(167, 139, 250, 0.15);
+    --slate: #94a3b8;
+    --slate-soft: rgba(148, 163, 184, 0.14);
+    --radius: 12px;
+    --radius-sm: 8px;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.2);
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    min-height: 100vh;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 10% -10%, rgba(56, 189, 248, 0.08), transparent 60%),
+      radial-gradient(ellipse 60% 40% at 95% 0%, rgba(16, 185, 129, 0.06), transparent 55%);
+  }
+
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  /* Header */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: rgba(11, 17, 32, 0.88);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #0ea5e9, #10b981);
+    color: #04101d;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 14px;
+    font-family: var(--font-mono);
+    flex-shrink: 0;
+  }
+  .brand-text h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+  }
+  .brand-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .topbar-pills {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Layout */
+  .container {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 18px 20px 36px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+
+  @media (max-width: 980px) {
+    .grid-2 { grid-template-columns: 1fr; }
+    .container { padding: 12px 12px 28px; }
+    .topbar-inner { padding: 10px 12px; }
+  }
+
+  /* Cards */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .card-header {
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: rgba(15, 23, 42, 0.55);
+  }
+  .card-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .step-num {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    display: inline-grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+  }
+  .card-body {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Pills & Badges */
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .pill-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .pill-ok {
+    color: var(--green);
+    border-color: rgba(16, 185, 129, 0.38);
+    background: var(--green-soft);
+  }
+  .pill-warn {
+    color: var(--amber);
+    border-color: rgba(245, 158, 11, 0.4);
+    background: var(--amber-soft);
+  }
+  .pill-err {
+    color: var(--rose);
+    border-color: rgba(244, 63, 94, 0.42);
+    background: var(--rose-soft);
+  }
+  .pill-info {
+    color: var(--accent);
+    border-color: rgba(56, 189, 248, 0.4);
+    background: var(--accent-soft);
+  }
+  .pill-mono { font-family: var(--font-mono); font-size: 11px; }
+
+  .badge-4char {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    letter-spacing: 0.02em;
+    color: var(--amber);
+    background: var(--amber-soft);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+
+  /* Status badges */
+  .status-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    letter-spacing: 0.03em;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .st-AVAILABLE { color: var(--green); background: var(--green-soft); border-color: rgba(16, 185, 129, 0.35); }
+  .st-AUCTION { color: var(--amber); background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.38); }
+  .st-TAKEN { color: #cbd5e1; background: rgba(100, 116, 139, 0.22); border-color: rgba(148, 163, 184, 0.3); }
+  .st-SOLD { color: var(--violet); background: var(--violet-soft); border-color: rgba(167, 139, 250, 0.36); }
+  .st-RATE_LIMITED { color: var(--orange); background: var(--orange-soft); border-color: rgba(251, 146, 60, 0.38); }
+  .st-BLOCKED { color: var(--rose); background: var(--rose-soft); border-color: rgba(244, 63, 94, 0.4); }
+  .st-INVALID { color: var(--slate); background: var(--slate-soft); border-color: rgba(148, 163, 184, 0.26); }
+  .st-ERROR { color: #f87171; background: var(--red-soft); border-color: rgba(239, 68, 68, 0.4); }
+  .st-UNKNOWN { color: var(--accent); background: var(--accent-soft); border-color: rgba(56, 189, 248, 0.35); }
+
+  /* Forms & Inputs */
+  label {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    margin-bottom: 5px;
+  }
+  input[type="text"],
+  input[type="number"],
+  input[type="search"],
+  select,
+  textarea {
+    width: 100%;
+    background: var(--bg-elevated);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    font-family: inherit;
+    font-size: 13px;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  textarea {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+    resize: vertical;
+  }
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.15);
+  }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .checkbox-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+  }
+  .check-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+  }
+  .check-label input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    accent-color: var(--accent);
+    cursor: pointer;
+    margin: 0;
+  }
+
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .form-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .form-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 600px) {
+    .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .form-grid-3 { grid-template-columns: 1fr; }
+    .form-grid-2 { grid-template-columns: 1fr; }
+  }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 13px;
+    border-radius: var(--radius-sm);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.2;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    cursor: pointer;
+    text-decoration: none;
+    transition: background 0.15s, border-color 0.15s, opacity 0.15s, transform 0.05s;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--surface-3);
+    border-color: #4b6184;
+    text-decoration: none;
+  }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-sm { padding: 5px 10px; font-size: 12px; }
+  .btn-xs { padding: 4px 8px; font-size: 11.5px; border-radius: 6px; }
+
+  .btn-primary {
+    background: #0284c7;
+    border-color: #0ea5e9;
+    color: #fff;
+  }
+  .btn-primary:hover:not(:disabled) { background: #0369a1; border-color: #38bdf8; }
+
+  .btn-success {
+    background: #059669;
+    border-color: #10b981;
+    color: #fff;
+  }
+  .btn-success:hover:not(:disabled) { background: #047857; border-color: #34d399; }
+
+  .btn-warn {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+  }
+  .btn-warn:hover:not(:disabled) { background: rgba(245, 158, 11, 0.25); }
+
+  .btn-danger {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #f87171;
+  }
+  .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.26); }
+
+  .btn-ghost {
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-muted);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--surface-2);
+    border-color: var(--border);
+    color: var(--text);
+  }
+
+  .btn-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .hidden-file {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  /* Sub-panels & Banners */
+  .subpanel {
+    background: rgba(15, 23, 42, 0.68);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .subpanel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .subpanel-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .preset-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .preset-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: var(--font-mono);
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .preset-btn:hover { color: var(--text); border-color: var(--accent); }
+  .preset-btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  /* Mode Switcher */
+  .segmented {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    background: var(--bg-elevated);
+    padding: 4px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+  }
+  .seg-btn {
+    padding: 7px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+    text-align: center;
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active {
+    background: var(--surface-3);
+    color: var(--accent);
+    border-color: rgba(56, 189, 248, 0.35);
+  }
+
+  .banner {
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    border: 1px solid;
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  .banner strong { font-weight: 700; }
+  .banner-icon {
+    font-family: var(--font-mono);
+    font-weight: 800;
+    font-size: 13px;
+    line-height: 1.3;
+    flex-shrink: 0;
+  }
+  .banner-warn {
+    background: rgba(245, 158, 11, 0.11);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #fde68a;
+  }
+  .banner-danger {
+    background: rgba(244, 63, 94, 0.14);
+    border-color: rgba(244, 63, 94, 0.55);
+    color: #fecdd3;
+  }
+  .banner-info {
+    background: rgba(56, 189, 248, 0.09);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: #bae6fd;
+  }
+  .banner-ok {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.48);
+    color: #a7f3d0;
+  }
+  .banner-muted {
+    background: rgba(100, 116, 139, 0.12);
+    border-color: rgba(148, 163, 184, 0.28);
+    color: var(--text-muted);
+  }
+  .banner-compact {
+    padding: 8px 11px;
+    font-size: 12px;
+    align-items: center;
+  }
+  .hidden { display: none !important; }
+
+  /* Slider row */
+  .concurrency-row {
+    display: grid;
+    grid-template-columns: 1fr 74px;
+    gap: 10px;
+    align-items: center;
+  }
+
+  /* Progress bar */
+  .progress-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .progress-track {
+    width: 100%;
+    height: 10px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .progress-track.slim { height: 7px; }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #0ea5e9, #10b981);
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .progress-fill.amber {
+    background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  }
+  .progress-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    flex-wrap: wrap;
+  }
+
+  /* Controls top bar */
+  .controls-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .metrics-inline {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+  }
+  .metric-chip {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+  }
+  .metric-chip b { color: var(--text); font-weight: 700; }
+
+  /* Status counter cards */
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 1200px) {
+    .stat-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .stat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  .stat-card {
+    appearance: none;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 10px 8px;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s, transform 0.08s;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    color: var(--text);
+  }
+  .stat-card:hover {
+    border-color: var(--border-strong);
+    background: var(--surface-2);
+  }
+  .stat-card.active {
+    border-color: var(--accent);
+    background: rgba(56, 189, 248, 0.1);
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.25);
+  }
+  .stat-label {
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    letter-spacing: 0.03em;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .stat-value {
+    font-size: 20px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    line-height: 1.15;
+  }
+  .stat-card[data-status="AVAILABLE"] .stat-value { color: var(--green); }
+  .stat-card[data-status="AUCTION"] .stat-value { color: var(--amber); }
+  .stat-card[data-status="TAKEN"] .stat-value { color: #cbd5e1; }
+  .stat-card[data-status="SOLD"] .stat-value { color: var(--violet); }
+  .stat-card[data-status="RATE_LIMITED"] .stat-value { color: var(--orange); }
+  .stat-card[data-status="BLOCKED"] .stat-value { color: var(--rose); }
+  .stat-card[data-status="INVALID"] .stat-value { color: var(--slate); }
+  .stat-card[data-status="ERROR"] .stat-value { color: #f87171; }
+  .stat-card[data-status="UNKNOWN"] .stat-value { color: var(--accent); }
+
+  /* Filter & Toolbar */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .filter-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .filter-pill {
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: var(--font-mono);
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .filter-pill:hover { border-color: var(--border-strong); color: var(--text); }
+  .filter-pill.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .search-box {
+    width: 240px;
+    max-width: 100%;
+  }
+  @media (max-width: 640px) {
+    .search-box { width: 100%; }
+  }
+
+  /* Table */
+  .table-wrap {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow-x: auto;
+    max-height: 540px;
+    overflow-y: auto;
+    background: var(--bg-elevated);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    min-width: 780px;
+  }
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #0d1526;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    text-align: left;
+    padding: 9px 11px;
+    border-bottom: 1px solid var(--border-strong);
+    white-space: nowrap;
+  }
+  tbody td {
+    padding: 8px 11px;
+    border-bottom: 1px solid rgba(38, 51, 72, 0.7);
+    vertical-align: middle;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: rgba(56, 189, 248, 0.045); }
+  .cell-mono { font-family: var(--font-mono); font-size: 12px; white-space: nowrap; }
+  .cell-user { font-family: var(--font-mono); font-weight: 600; white-space: nowrap; }
+  .cell-details {
+    max-width: 360px;
+    color: var(--text-muted);
+    word-break: break-word;
+  }
+  .cell-hint {
+    display: block;
+    font-size: 11px;
+    margin-top: 2px;
+  }
+  .cell-hint-ok { color: #6ee7b7; }
+  .cell-hint-warn { color: #fcd34d; }
+  .empty-row {
+    text-align: center;
+    padding: 28px 16px !important;
+    color: var(--text-dim);
+  }
+
+  /* Details / Collapsible */
+  details.collapsible {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    overflow: hidden;
+  }
+  details.collapsible > summary {
+    padding: 9px 12px;
+    cursor: pointer;
+    user-select: none;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    list-style: none;
+    background: rgba(26, 36, 54, 0.45);
+  }
+  details.collapsible > summary::-webkit-details-marker { display: none; }
+  details.collapsible > summary:hover { color: var(--text); }
+  .summary-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .summary-caret {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    transition: transform 0.15s;
+  }
+  details[open] > summary .summary-caret { transform: rotate(90deg); }
+  .collapsible-body {
+    border-top: 1px solid var(--border);
+    padding: 10px 12px;
+  }
+
+  .proxy-sample-table {
+    width: 100%;
+    min-width: 420px;
+    border-collapse: collapse;
+    font-size: 12px;
+    font-family: var(--font-mono);
+  }
+  .proxy-sample-table th {
+    position: static;
+    background: transparent;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-dim);
+    font-size: 10.5px;
+  }
+  .proxy-sample-table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid rgba(38, 51, 72, 0.5);
+  }
+
+  /* Log viewer */
+  .log-box {
+    max-height: 240px;
+    overflow-y: auto;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .log-line {
+    display: flex;
+    gap: 8px;
+    padding: 2px 4px;
+    border-radius: 4px;
+    word-break: break-word;
+  }
+  .log-line:hover { background: rgba(255, 255, 255, 0.03); }
+  .log-ts { color: var(--text-dim); flex-shrink: 0; }
+  .log-lvl { font-weight: 700; flex-shrink: 0; min-width: 46px; }
+  .log-lvl-INFO { color: var(--accent); }
+  .log-lvl-WARN { color: var(--amber); }
+  .log-lvl-ERROR { color: #f87171; }
+  .log-lvl-DEBUG { color: var(--text-dim); }
+  .log-msg { color: var(--text); }
+
+  /* Subtle helper text */
+  .hint { font-size: 12px; color: var(--text-muted); }
+  .mono { font-family: var(--font-mono); }
+  .muted { color: var(--text-muted); }
+  .table-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  /* Toast */
+  .toast-wrap {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    z-index: 100;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: min(380px, calc(100vw - 36px));
+    pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto;
+    background: #172236;
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    padding: 10px 13px;
+    border-radius: var(--radius-sm);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    font-size: 12.5px;
+    line-height: 1.4;
+    border-left: 3px solid var(--accent);
+  }
+  .toast-ok { border-left-color: var(--green); }
+  .toast-warn { border-left-color: var(--amber); }
+  .toast-err { border-left-color: var(--rose); }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">TG</div>
+        <div class="brand-text">
+          <h1>TG Username Checker</h1>
+          <div class="brand-sub">
+            <span>Проверка через Fragment.com</span>
+            <span id="versionBadge" class="pill-mono muted"></span>
+          </div>
+        </div>
+      </div>
+      <div class="topbar-pills">
+        <span id="codespacesBadge" class="pill pill-warn hidden">
+          <span class="pill-dot"></span>Codespaces
+        </span>
+        <span id="headerStatePill" class="pill">
+          <span class="pill-dot"></span><span id="headerStateText">Ожидание</span>
+        </span>
+        <span id="ssePill" class="pill pill-warn">
+          <span class="pill-dot"></span><span id="sseText">SSE: подключение…</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="grid-2">
+      <!-- SECTION 1: INPUT & GENERATOR -->
+      <section class="card" aria-labelledby="sec1-title">
+        <div class="card-header">
+          <h2 id="sec1-title" class="card-title">
+            <span class="step-num">1</span>
+            Ввод и генератор
+          </h2>
+          <span id="inputCounter" class="pill pill-mono">Уникальных имён: 0</span>
+        </div>
+        <div class="card-body">
+          <div>
+            <div class="subpanel-head" style="margin-bottom:6px;">
+              <label for="usernamesInput" style="margin:0;">Список username (можно с @, через пробел, запятую или строку)</label>
+              <div class="btn-row">
+                <input id="usernamesFile" class="hidden-file" type="file" accept=".txt,text/plain">
+                <button type="button" id="btnUploadUsernames" class="btn btn-xs">Загрузить .txt</button>
+                <button type="button" id="btnClearUsernames" class="btn btn-xs btn-ghost">Очистить</button>
+              </div>
+            </div>
+            <textarea id="usernamesInput" rows="5" spellcheck="false" placeholder="@example_name&#10;myname1, myname2&#10;alpha beta"></textarea>
+          </div>
+
+          <div class="subpanel">
+            <div class="subpanel-head">
+              <span class="subpanel-title">Генератор читаемых имён</span>
+              <div class="preset-group" role="group" aria-label="Пресеты длины">
+                <button type="button" class="preset-btn" data-preset="5">5</button>
+                <button type="button" class="preset-btn" data-preset="6">6</button>
+                <button type="button" class="preset-btn active" data-preset="5-6">5–6</button>
+                <button type="button" class="preset-btn" data-preset="4-5">4–5</button>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div>
+                <label for="genMinLen">Мин. длина</label>
+                <input id="genMinLen" type="number" min="4" max="32" value="5">
+              </div>
+              <div>
+                <label for="genMaxLen">Макс. длина</label>
+                <input id="genMaxLen" type="number" min="4" max="32" value="6">
+              </div>
+              <div>
+                <label for="genCount">Кол-во</label>
+                <input id="genCount" type="number" min="1" max="5000" value="200">
+              </div>
+              <div>
+                <label for="genStyle">Стиль</label>
+                <select id="genStyle">
+                  <option value="cv">cv (согл+глас)</option>
+                  <option value="vc">vc (глас+согл)</option>
+                  <option value="mixed">mixed</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-grid-3">
+              <div>
+                <label for="genPrefix">Префикс</label>
+                <input id="genPrefix" type="text" placeholder="напр. tg" spellcheck="false">
+              </div>
+              <div>
+                <label for="genSuffix">Суффикс</label>
+                <input id="genSuffix" type="text" placeholder="напр. dev" spellcheck="false">
+              </div>
+              <div>
+                <label for="genAlphabet">Свой алфавит</label>
+                <input id="genAlphabet" type="text" placeholder="a-z по умолчанию" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="checkbox-row">
+              <label class="check-label">
+                <input id="genDigits" type="checkbox">
+                Цифры
+              </label>
+              <label class="check-label">
+                <input id="genUnderscore" type="checkbox">
+                Одно <span class="mono">_</span>
+              </label>
+              <label class="check-label">
+                <input id="include4Char" type="checkbox">
+                Включать 4-символьные (только аукцион Fragment)
+              </label>
+              <label class="check-label">
+                <input id="skipChecked" type="checkbox" checked>
+                Пропускать уже проверенные ранее
+              </label>
+            </div>
+
+            <div class="btn-row" style="justify-content:space-between;">
+              <button type="button" id="btnGenerate" class="btn btn-primary">Сгенерировать</button>
+              <span id="genStatus" class="hint mono"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 2: SCAN SETTINGS & PROXIES -->
+      <section class="card" aria-labelledby="sec2-title">
+        <div class="card-header">
+          <h2 id="sec2-title" class="card-title">
+            <span class="step-num">2</span>
+            Настройки скана и прокси
+          </h2>
+          <span id="proxyLiveBadge" class="pill pill-mono">Живых: 0 / 0 (карантин: 0)</span>
+        </div>
+        <div class="card-body">
+          <div>
+            <div class="subpanel-head" style="margin-bottom:4px;">
+              <label for="concurrencyRange" style="margin:0;">Параллельность (потоков: 1–30)</label>
+              <span class="hint mono">по умолчанию: 3</span>
+            </div>
+            <div class="concurrency-row">
+              <input id="concurrencyRange" type="range" min="1" max="30" value="3">
+              <input id="concurrencyNum" type="number" min="1" max="30" value="3">
+            </div>
+          </div>
+
+          <div id="concurrencyWarning" class="banner banner-danger hidden" role="alert">
+            <span class="banner-icon">!</span>
+            <div id="concurrencyWarningText"></div>
+          </div>
+
+          <div class="form-grid-3">
+            <div>
+              <label for="jitterMin">Jitter мин (мс)</label>
+              <input id="jitterMin" type="number" min="0" max="60000" value="300">
+            </div>
+            <div>
+              <label for="jitterMax">Jitter макс (мс)</label>
+              <input id="jitterMax" type="number" min="0" max="60000" value="800">
+            </div>
+            <div>
+              <label for="maxRetries">Повторы (retries)</label>
+              <input id="maxRetries" type="number" min="0" max="10" value="3">
+            </div>
+          </div>
+
+          <div>
+            <label>Режим прокси</label>
+            <div class="segmented" role="radiogroup" aria-label="Режим прокси">
+              <button type="button" class="seg-btn active" data-proxy-mode="direct">Direct (без прокси)</button>
+              <button type="button" class="seg-btn" data-proxy-mode="custom">Свой .txt</button>
+              <button type="button" class="seg-btn" data-proxy-mode="github">GitHub списки</button>
+            </div>
+          </div>
+
+          <div id="killSwitchBadge" class="banner banner-muted banner-compact" role="status" aria-live="polite">
+            <span id="killSwitchIcon" class="banner-icon">i</span>
+            <div id="killSwitchText"></div>
+          </div>
+
+          <div id="customProxyPanel" class="subpanel">
+            <div class="subpanel-head">
+              <span class="subpanel-title">Свой список прокси</span>
+              <div class="btn-row">
+                <select id="defaultScheme" style="width:auto; padding:4px 8px; font-size:12px;" aria-label="Протокол по умолчанию">
+                  <option value="http">http</option>
+                  <option value="socks5">socks5</option>
+                </select>
+                <input id="proxyFile" class="hidden-file" type="file" accept=".txt,text/plain">
+                <button type="button" id="btnUploadProxies" class="btn btn-xs">Загрузить .txt</button>
+              </div>
+            </div>
+            <textarea id="proxyTextarea" rows="3" spellcheck="false" placeholder="ip:port&#10;socks5://user:pass@ip:port&#10;ip:port:user:pass"></textarea>
+            <div class="btn-row" style="justify-content:space-between;">
+              <button type="button" id="btnLoadProxies" class="btn btn-sm">Загрузить прокси</button>
+              <span id="proxyLoadStatus" class="hint mono"></span>
+            </div>
+          </div>
+
+          <div class="subpanel">
+            <div class="subpanel-head">
+              <span class="subpanel-title">GitHub списки и проверка прокси</span>
+              <div class="btn-row" style="gap:6px;">
+                <label for="proxyCheckLimit" style="margin:0; font-size:11.5px;">Лимит:</label>
+                <input id="proxyCheckLimit" type="number" min="1" max="300" value="150" style="width:68px; padding:4px 7px; font-size:12px;">
+                <label for="proxyCheckTimeout" style="margin:0; font-size:11.5px;">Таймаут, мс:</label>
+                <input id="proxyCheckTimeout" type="number" min="1000" max="30000" step="500" value="5000" style="width:76px; padding:4px 7px; font-size:12px;">
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button type="button" id="btnFetchProxies" class="btn btn-sm btn-primary">Подтянуть с GitHub + проверить</button>
+              <button type="button" id="btnCheckProxies" class="btn btn-sm">Проверить текущие прокси</button>
+            </div>
+
+            <div id="proxyCheckProgress" class="progress-wrap hidden">
+              <div class="progress-track slim">
+                <div id="proxyProgressFill" class="progress-fill amber"></div>
+              </div>
+              <div class="progress-meta">
+                <span id="proxyProgressText">Проверка прокси…</span>
+                <span id="proxyProgressPct">0%</span>
+              </div>
+            </div>
+
+            <details id="proxySampleDetails" class="collapsible">
+              <summary>
+                <span class="summary-left">
+                  <span class="summary-caret">&gt;</span>
+                  <span>Превью прокси (маскированные)</span>
+                </span>
+                <span id="proxySampleCount" class="mono muted">0</span>
+              </summary>
+              <div class="collapsible-body" style="padding:0; overflow-x:auto;">
+                <table class="proxy-sample-table">
+                  <thead>
+                    <tr>
+                      <th>Прокси</th>
+                      <th>Схема</th>
+                      <th>Задержка</th>
+                      <th>Статус</th>
+                    </tr>
+                  </thead>
+                  <tbody id="proxySampleBody">
+                    <tr><td colspan="4" class="empty-row" style="padding:14px !important;">Список пуст</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- SECTION 3: CONTROLS & PROGRESS -->
+    <section class="card" aria-labelledby="sec3-title">
+      <div class="card-header">
+        <h2 id="sec3-title" class="card-title">
+          <span class="step-num">3</span>
+          Управление и прогресс
+        </h2>
+        <span id="scanStatePill" class="pill">
+          <span class="pill-dot"></span><span id="scanStateText">idle</span>
+        </span>
+      </div>
+      <div class="card-body">
+        <div class="controls-bar">
+          <div class="btn-row">
+            <button type="button" id="btnStart" class="btn btn-success">Старт</button>
+            <button type="button" id="btnPauseResume" class="btn btn-warn" disabled>Пауза</button>
+            <button type="button" id="btnStop" class="btn btn-danger" disabled>Стоп</button>
+          </div>
+          <div class="metrics-inline">
+            <span class="metric-chip">Прогресс: <b id="metricProcessed">0 / 0</b></span>
+            <span class="metric-chip">Скорость: <b id="metricRps">0.00 req/s</b></span>
+            <span class="metric-chip">Время: <b id="metricElapsed">00:00</b></span>
+          </div>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-track">
+            <div id="scanProgressFill" class="progress-fill"></div>
+          </div>
+          <div class="progress-meta">
+            <span id="scanProgressLabel">Готово к запуску</span>
+            <span id="scanProgressPct">0%</span>
+          </div>
+        </div>
+
+        <div id="statGrid" class="stat-grid" aria-label="Счётчики статусов (клик — фильтр)"></div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: RESULTS TABLE & LIVE LOG -->
+    <section class="card" aria-labelledby="sec4-title">
+      <div class="card-header">
+        <h2 id="sec4-title" class="card-title">
+          <span class="step-num">4</span>
+          Результаты проверки
+        </h2>
+        <div class="btn-row">
+          <button type="button" id="btnCopyAvailable" class="btn btn-sm btn-success">Копировать AVAILABLE</button>
+          <a class="btn btn-sm" href="/api/export/available.txt" download="available.txt">Скачать AVAILABLE (.txt)</a>
+          <a class="btn btn-sm" href="/api/export/results.csv" download="results.csv">Скачать всё (.csv)</a>
+          <a class="btn btn-sm" href="/api/export/results.json" download="results.json">JSON</a>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="banner banner-info" role="note">
+          <span class="banner-icon">i</span>
+          <div>
+            <strong>Важно:</strong> Свободен на Fragment — окончательную доступность проверь в самом Telegram (часть имён может быть в скрытом резерве или на кулдауне).
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div id="filterPills" class="filter-pills" role="tablist" aria-label="Фильтр по статусу"></div>
+          <input id="searchInput" class="search-box" type="search" placeholder="Поиск по username…" aria-label="Поиск по username">
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Username</th>
+                <th>Статус</th>
+                <th>Детали</th>
+                <th>HTTP</th>
+                <th>Задержка</th>
+                <th>Прокси</th>
+                <th>Время</th>
+                <th>Действие</th>
+              </tr>
+            </thead>
+            <tbody id="resultsBody">
+              <tr><td colspan="8" class="empty-row">Пока нет результатов. Введите или сгенерируйте список и нажмите «Старт».</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-footer">
+          <span id="resultsCountInfo" class="mono">Показано: 0 из 0</span>
+          <div class="btn-row">
+            <button type="button" id="btnLoadMore" class="btn btn-xs hidden">Показать ещё</button>
+            <button type="button" id="btnRefreshResults" class="btn btn-xs">Обновить из БД</button>
+          </div>
+        </div>
+
+        <details id="logDetails" class="collapsible">
+          <summary>
+            <span class="summary-left">
+              <span class="summary-caret">&gt;</span>
+              <span>Живой лог событий</span>
+              <span id="logCountBadge" class="pill pill-mono" style="padding:1px 7px; font-size:10.5px;">0</span>
+            </span>
+            <span class="hint">макс. 300 строк</span>
+          </summary>
+          <div class="collapsible-body">
+            <div class="btn-row" style="justify-content:space-between; margin-bottom:8px;">
+              <label class="check-label">
+                <input id="logAutoScroll" type="checkbox" checked>
+                Автопрокрутка
+              </label>
+              <button type="button" id="btnClearLog" class="btn btn-xs btn-ghost">Очистить лог</button>
+            </div>
+            <div id="logBox" class="log-box" role="log" aria-live="off"></div>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <div id="toastWrap" class="toast-wrap" aria-live="polite" aria-atomic="false"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const STATUS_LIST = [
+    'AVAILABLE',
+    'AUCTION',
+    'TAKEN',
+    'SOLD',
+    'RATE_LIMITED',
+    'BLOCKED',
+    'INVALID',
+    'ERROR',
+    'UNKNOWN'
+  ];
+
+  const STATUS_STAT_KEYS = {
+    AVAILABLE: 'available',
+    AUCTION: 'auction',
+    TAKEN: 'taken',
+    SOLD: 'sold',
+    RATE_LIMITED: 'rate_limited',
+    BLOCKED: 'blocked',
+    INVALID: 'invalid',
+    ERROR: 'error',
+    UNKNOWN: 'unknown'
+  };
+
+  const STATE_LABELS = {
+    idle: 'Ожидание',
+    running: 'Сканирование',
+    paused: 'Пауза',
+    stopping: 'Остановка…'
+  };
+
+  const LOG_CAP = 300;
+  const PAGE_SIZE = 500;
+  const FRAGMENT_HINT = 'Проверь в Telegram (возможен скрытый резерв / кулдаун)';
+  const FOUR_CHAR_HINT = 'Только аукцион/покупка на Fragment — бесплатная регистрация 4-символьных в Telegram невозможна';
+
+  const state = {
+    scanState: 'idle',
+    codespaces: false,
+    proxyMode: 'direct',
+    stats: emptyStats(),
+    proxyStats: emptyProxyStats(),
+    filterStatus: '',
+    searchQuery: '',
+    resultsMap: new Map(), // key: lowercase username -> CheckResult
+    resultsOrder: [],      // newest first
+    serverTotal: 0,
+    loadedOffset: 0,
+    logs: [],
+    sse: null,
+    sseRetryMs: 1500,
+    sseRetryTimer: null,
+    renderScheduled: false,
+    searchTimer: null,
+    rescanning: new Set(),
+    proxyBusy: false,
+    genBusy: false
+  };
+
+  function emptyStats() {
+    return {
+      state: 'idle',
+      total: 0,
+      processed: 0,
+      available: 0,
+      auction: 0,
+      taken: 0,
+      sold: 0,
+      rate_limited: 0,
+      blocked: 0,
+      invalid: 0,
+      error: 0,
+      unknown: 0,
+      rps: 0,
+      elapsed_ms: 0
+    };
+  }
+
+  function emptyProxyStats() {
+    return {
+      mode: 'direct',
+      total: 0,
+      alive: 0,
+      quarantined: 0,
+      checking: false,
+      checked: 0,
+      check_total: 0,
+      sample: []
+    };
+  }
+
+  // DOM helpers (STRICT: zero innerHTML anywhere)
+  const $ = (id) => document.getElementById(id);
+
+  function clearNode(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function el(tag, props, children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v === undefined || v === null) continue;
+        if (k === 'className') node.className = v;
+        else if (k === 'text') node.textContent = String(v);
+        else if (k === 'dataset') {
+          for (const [dk, dv] of Object.entries(v)) {
+            node.dataset[dk] = String(dv);
+          }
+        } else if (k.startsWith('on') && typeof v === 'function') {
+          node.addEventListener(k.slice(2).toLowerCase(), v);
+        } else if (k === 'disabled') {
+          node.disabled = Boolean(v);
+        } else {
+          node.setAttribute(k, String(v));
+        }
+      }
+    }
+    if (children) {
+      for (const child of children) {
+        if (child === null || child === undefined) continue;
+        node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+      }
+    }
+    return node;
+  }
+
+  function toast(msg, kind = 'info', durationMs = 4200) {
+    const wrap = $('toastWrap');
+    const cls = kind === 'ok' ? 'toast toast-ok'
+      : kind === 'warn' ? 'toast toast-warn'
+      : kind === 'err' ? 'toast toast-err'
+      : 'toast';
+    const node = el('div', { className: cls, text: msg });
+    wrap.appendChild(node);
+    while (wrap.children.length > 5) {
+      wrap.removeChild(wrap.firstChild);
+    }
+    setTimeout(() => {
+      if (node.parentNode) node.parentNode.removeChild(node);
+    }, durationMs);
+  }
+
+  async function apiRequest(url, options = {}) {
+    const opts = Object.assign({ headers: {} }, options);
+    if (!opts.headers['Accept']) opts.headers['Accept'] = 'application/json';
+    const resp = await fetch(url, opts);
+    const contentType = resp.headers.get('content-type') || '';
+    let data = null;
+    if (contentType.includes('application/json')) {
+      try { data = await resp.json(); } catch (_) { data = null; }
+    } else {
+      const txt = await resp.text();
+      data = txt ? { message: txt } : null;
+    }
+    if (!resp.ok) {
+      const errMsg = (data && (data.error || data.message || data.detail)) || ('HTTP ' + resp.status);
+      throw new Error(String(errMsg));
+    }
+    return data;
+  }
+
+  function apiPostJSON(url, body) {
+    return apiRequest(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    });
+  }
+
+  // Formatting helpers
+  function clampInt(val, min, max, fallback) {
+    const n = parseInt(val, 10);
+    if (Number.isNaN(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function formatDuration(ms) {
+    const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    const pad = (x) => String(x).padStart(2, '0');
+    return h > 0 ? pad(h) + ':' + pad(m) + ':' + pad(s) : pad(m) + ':' + pad(s);
+  }
+
+  function formatTime(isoStr) {
+    if (!isoStr) return '—';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return String(isoStr);
+    return d.toLocaleTimeString('ru-RU', { hour12: false });
+  }
+
+  function cleanUsernamesPreview(raw) {
+    const tokens = String(raw || '').split(/[\s,;]+/);
+    const seen = new Set();
+    const out = [];
+    for (let t of tokens) {
+      t = t.trim().replace(/^@+/, '').toLowerCase();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      out.push(t);
+    }
+    return out;
+  }
+
+  function updateInputCounter() {
+    const cleaned = cleanUsernamesPreview($('usernamesInput').value);
+    $('inputCounter').textContent = 'Уникальных имён: ' + cleaned.length;
+  }
+
+  // Build static interactive cards & filter pills
+  function buildStatCardsAndFilters() {
+    const grid = $('statGrid');
+    const pills = $('filterPills');
+    clearNode(grid);
+    clearNode(pills);
+
+    pills.appendChild(el('button', {
+      type: 'button',
+      className: 'filter-pill active',
+      dataset: { filter: '' },
+      text: 'Все',
+      onClick: () => setFilterStatus('')
+    }));
+
+    for (const st of STATUS_LIST) {
+      grid.appendChild(el('button', {
+        type: 'button',
+        className: 'stat-card',
+        dataset: { status: st },
+        title: 'Показать только ' + st,
+        onClick: () => setFilterStatus(state.filterStatus === st ? '' : st)
+      }, [
+        el('span', { className: 'stat-label', text: st }),
+        el('span', { className: 'stat-value', id: 'statVal-' + st, text: '0' })
+      ]));
+
+      pills.appendChild(el('button', {
+        type: 'button',
+        className: 'filter-pill',
+        dataset: { filter: st },
+        text: st,
+        onClick: () => setFilterStatus(st)
+      }));
+    }
+  }
+
+  function setFilterStatus(status) {
+    state.filterStatus = status || '';
+    document.querySelectorAll('#statGrid .stat-card').forEach((card) => {
+      card.classList.toggle('active', card.dataset.status === state.filterStatus);
+    });
+    document.querySelectorAll('#filterPills .filter-pill').forEach((pill) => {
+      pill.classList.toggle('active', pill.dataset.filter === state.filterStatus);
+    });
+    loadResultsFromServer(false);
+  }
+
+  // Warnings & state sync
+  function updateConcurrencyWarning() {
+    const conc = clampInt($('concurrencyNum').value, 1, 30, 3);
+    const isDirect = state.proxyMode === 'direct';
+    const isCS = Boolean(state.codespaces);
+    const show = conc > 5 && (isDirect || isCS);
+    const banner = $('concurrencyWarning');
+    banner.classList.toggle('hidden', !show);
+    if (!show) return;
+
+    const textEl = $('concurrencyWarningText');
+    clearNode(textEl);
+    textEl.appendChild(el('strong', { text: 'Осторожно: высокая параллельность (' + conc + ')! ' }));
+
+    const reasons = [];
+    if (isDirect) {
+      reasons.push('В режиме Direct без прокси высокий риск 429, Cloudflare и блокировки IP.');
+    }
+    if (isCS) {
+      reasons.push('В GitHub Codespaces высокая нагрузка на один IP может нарушать правила площадки / привести к лимитам.');
+    }
+    textEl.appendChild(document.createTextNode(reasons.join(' ') + ' Рекомендуется снизить до 2–5 или включить прокси.'));
+  }
+
+  function updateKillSwitchBadge() {
+    const badge = $('killSwitchBadge');
+    const icon = $('killSwitchIcon');
+    const textEl = $('killSwitchText');
+    if (!badge || !icon || !textEl) return;
+
+    const active = state.proxyMode === 'custom' || state.proxyMode === 'github';
+    clearNode(textEl);
+
+    if (active) {
+      badge.className = 'banner banner-ok banner-compact';
+      icon.textContent = 'KS';
+      textEl.appendChild(el('strong', { text: 'Kill Switch активен: ' }));
+      textEl.appendChild(document.createTextNode('при 0 живых прокси сканирование остановится, основной IP никогда не используется.'));
+    } else {
+      badge.className = 'banner banner-muted banner-compact';
+      icon.textContent = 'i';
+      textEl.appendChild(el('strong', { text: 'Kill Switch неактивен (Direct): ' }));
+      textEl.appendChild(document.createTextNode('запросы идут напрямую с вашего основного IP.'));
+    }
+  }
+
+  function setProxyModeUI(mode) {
+    if (mode !== 'direct' && mode !== 'custom' && mode !== 'github') return;
+    state.proxyMode = mode;
+    document.querySelectorAll('.seg-btn[data-proxy-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.proxyMode === mode);
+    });
+    const customPanel = $('customProxyPanel');
+    customPanel.style.borderColor = mode === 'custom' ? 'rgba(56, 189, 248, 0.5)' : '';
+    updateKillSwitchBadge();
+    updateConcurrencyWarning();
+  }
+
+  function renderScanState() {
+    const s = state.scanState || 'idle';
+    const label = STATE_LABELS[s] || s;
+
+    const hdrPill = $('headerStatePill');
+    const secPill = $('scanStatePill');
+    $('headerStateText').textContent = label;
+    $('scanStateText').textContent = label + ' (' + s + ')';
+
+    const pillClass = s === 'running' ? 'pill pill-ok'
+      : s === 'paused' ? 'pill pill-warn'
+      : s === 'stopping' ? 'pill pill-err'
+      : 'pill';
+    hdrPill.className = pillClass;
+    secPill.className = pillClass;
+
+    $('codespacesBadge').classList.toggle('hidden', !state.codespaces);
+
+    const btnStart = $('btnStart');
+    const btnPause = $('btnPauseResume');
+    const btnStop = $('btnStop');
+
+    if (s === 'idle') {
+      btnStart.disabled = false;
+      btnPause.disabled = true;
+      btnPause.textContent = 'Пауза';
+      btnStop.disabled = true;
+    } else if (s === 'running') {
+      btnStart.disabled = true;
+      btnPause.disabled = false;
+      btnPause.textContent = 'Пауза';
+      btnStop.disabled = false;
+    } else if (s === 'paused') {
+      btnStart.disabled = true;
+      btnPause.disabled = false;
+      btnPause.textContent = 'Продолжить';
+      btnStop.disabled = false;
+    } else {
+      btnStart.disabled = true;
+      btnPause.disabled = true;
+      btnStop.disabled = true;
+    }
+
+    updateConcurrencyWarning();
+  }
+
+  function renderStats() {
+    const st = state.stats || emptyStats();
+    if (st.state) state.scanState = st.state;
+    renderScanState();
+
+    const total = Number(st.total) || 0;
+    const processed = Number(st.processed) || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((processed / total) * 1000) / 10) : 0;
+
+    $('metricProcessed').textContent = processed + ' / ' + total;
+    $('metricRps').textContent = (Number(st.rps) || 0).toFixed(2) + ' req/s';
+    $('metricElapsed').textContent = formatDuration(st.elapsed_ms);
+
+    $('scanProgressFill').style.width = pct + '%';
+    $('scanProgressPct').textContent = pct.toFixed(total > 0 ? 1 : 0) + '%';
+    $('scanProgressLabel').textContent = state.scanState === 'running'
+      ? 'Проверка имён… ' + processed + ' из ' + total
+      : state.scanState === 'paused'
+      ? 'На паузе: ' + processed + ' из ' + total
+      : state.scanState === 'stopping'
+      ? 'Останавливаем воркеры…'
+      : (total > 0 && processed >= total ? 'Завершено: ' + processed + ' из ' + total : 'Готово к запуску');
+
+    for (const status of STATUS_LIST) {
+      const node = $('statVal-' + status);
+      if (node) {
+        const key = STATUS_STAT_KEYS[status];
+        node.textContent = String(Number(st[key]) || 0);
+      }
+    }
+  }
+
+  function renderProxyStats() {
+    const ps = state.proxyStats || emptyProxyStats();
+    if (ps.mode) setProxyModeUI(ps.mode);
+
+    const alive = Number(ps.alive) || 0;
+    const total = Number(ps.total) || 0;
+    const quarantined = Number(ps.quarantined) || 0;
+
+    const badge = $('proxyLiveBadge');
+    badge.textContent = 'Живых: ' + alive + ' / ' + total + ' (карантин: ' + quarantined + ')';
+    badge.className = 'pill pill-mono ' + (alive > 0 ? 'pill-ok' : total > 0 ? 'pill-warn' : '');
+
+    const checking = Boolean(ps.checking);
+    const progWrap = $('proxyCheckProgress');
+    progWrap.classList.toggle('hidden', !checking);
+    if (checking) {
+      const checked = Number(ps.checked) || 0;
+      const checkTotal = Number(ps.check_total) || 0;
+      const pct = checkTotal > 0 ? Math.min(100, Math.round((checked / checkTotal) * 100)) : 0;
+      $('proxyProgressFill').style.width = pct + '%';
+      $('proxyProgressText').textContent = 'Проверка прокси: ' + checked + ' / ' + checkTotal;
+      $('proxyProgressPct').textContent = pct + '%';
+    }
+
+    $('btnFetchProxies').disabled = state.proxyBusy || checking;
+    $('btnCheckProxies').disabled = state.proxyBusy || checking;
+
+    const sample = Array.isArray(ps.sample) ? ps.sample : [];
+    $('proxySampleCount').textContent = String(sample.length);
+    const body = $('proxySampleBody');
+    clearNode(body);
+    if (sample.length === 0) {
+      body.appendChild(el('tr', null, [
+        el('td', { colSpan: 4, className: 'empty-row', style: 'padding:14px !important;', text: 'Список прокси пуст' })
+      ]));
+      return;
+    }
+
+    for (const p of sample) {
+      const statusText = p.quarantined ? 'Карантин' : p.alive ? 'Живой' : 'Мёртв';
+      const statusClass = p.quarantined ? 'status-badge st-RATE_LIMITED'
+        : p.alive ? 'status-badge st-AVAILABLE'
+        : 'status-badge st-ERROR';
+      body.appendChild(el('tr', null, [
+        el('td', { text: p.display || '—' }),
+        el('td', { text: p.scheme || '—' }),
+        el('td', { text: (Number(p.latency_ms) > 0 ? p.latency_ms + ' мс' : '—') }),
+        el('td', null, [el('span', { className: statusClass, text: statusText })])
+      ]));
+    }
+  }
+
+  function setSSEStatus(mode) {
+    const pill = $('ssePill');
+    const txt = $('sseText');
+    if (mode === 'open') {
+      pill.className = 'pill pill-ok';
+      txt.textContent = 'SSE: онлайн';
+    } else if (mode === 'reconnecting') {
+      pill.className = 'pill pill-warn';
+      txt.textContent = 'SSE: переподключение…';
+    } else {
+      pill.className = 'pill pill-err';
+      txt.textContent = 'SSE: офлайн';
+    }
+  }
+
+  // Results management
+  function resultKey(r) {
+    return String((r && r.username) || '').replace(/^@+/, '').toLowerCase();
+  }
+
+  function matchesActiveFilter(r) {
+    if (!r) return false;
+    if (state.filterStatus && r.status !== state.filterStatus) return false;
+    if (state.searchQuery) {
+      const q = state.searchQuery.toLowerCase();
+      const u = resultKey(r);
+      if (!u.includes(q)) return false;
+    }
+    return true;
+  }
+
+  function upsertResult(r, moveToTop) {
+    const key = resultKey(r);
+    if (!key) return;
+    const isNew = !state.resultsMap.has(key);
+    state.resultsMap.set(key, r);
+    if (isNew) {
+      if (moveToTop) {
+        state.resultsOrder.unshift(key);
+        if (matchesActiveFilter(r)) state.serverTotal += 1;
+      } else {
+        state.resultsOrder.push(key);
+      }
+    } else if (moveToTop) {
+      const idx = state.resultsOrder.indexOf(key);
+      if (idx > 0) {
+        state.resultsOrder.splice(idx, 1);
+        state.resultsOrder.unshift(key);
+      }
+    }
+  }
+
+  function scheduleRenderResults() {
+    if (state.renderScheduled) return;
+    state.renderScheduled = true;
+    requestAnimationFrame(() => {
+      state.renderScheduled = false;
+      renderResultsTable();
+    });
+  }
+
+  function buildResultRow(r) {
+    const rawUser = String(r.username || '').replace(/^@+/, '');
+    const userLower = rawUser.toLowerCase();
+    const status = String(r.status || 'UNKNOWN');
+    const fragURL = 'https://fragment.com/username/' + encodeURIComponent(userLower);
+
+    const userCellChildren = [
+      el('a', {
+        href: fragURL,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        text: '@' + rawUser
+      })
+    ];
+    if (r.is_four_char) {
+      userCellChildren.push(el('span', { className: 'badge-4char', text: '4-char' }));
+    }
+
+    const detailsChildren = [];
+    const baseDetails = r.details ? String(r.details) : '—';
+    detailsChildren.push(el('span', { text: baseDetails }));
+    if (status === 'AVAILABLE') {
+      detailsChildren.push(el('span', { className: 'cell-hint cell-hint-ok', text: FRAGMENT_HINT }));
+    }
+    if (r.is_four_char && !baseDetails.toLowerCase().includes('бесплатн')) {
+      detailsChildren.push(el('span', { className: 'cell-hint cell-hint-warn', text: FOUR_CHAR_HINT }));
+    }
+
+    const isBusy = state.rescanning.has(userLower);
+    const rescanBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-xs',
+      disabled: isBusy,
+      text: isBusy ? '…' : 'Rescan',
+      onClick: () => rescanUsername(rawUser, Boolean(r.is_four_char || $('include4Char').checked))
+    });
+
+    const tr = el('tr', { dataset: { username: userLower } }, [
+      el('td', { className: 'cell-user' }, userCellChildren),
+      el('td', null, [el('span', { className: 'status-badge st-' + status, text: status })]),
+      el('td', { className: 'cell-details' }, detailsChildren),
+      el('td', { className: 'cell-mono muted', text: r.http_status ? String(r.http_status) : '—' }),
+      el('td', { className: 'cell-mono muted', text: Number(r.latency_ms) > 0 ? r.latency_ms + ' мс' : '—' }),
+      el('td', { className: 'cell-mono muted', text: r.proxy_used || 'direct' }),
+      el('td', { className: 'cell-mono muted', text: formatTime(r.checked_at) }),
+      el('td', null, [rescanBtn])
+    ]);
+    return tr;
+  }
+
+  function renderResultsTable() {
+    const body = $('resultsBody');
+    const frag = document.createDocumentFragment();
+    let shown = 0;
+
+    for (const key of state.resultsOrder) {
+      const r = state.resultsMap.get(key);
+      if (!r || !matchesActiveFilter(r)) continue;
+      frag.appendChild(buildResultRow(r));
+      shown += 1;
+      if (shown >= Math.max(PAGE_SIZE, state.loadedOffset)) {
+        // Guard against unbounded DOM growth during massive scans
+        if (shown >= 2000) break;
+      }
+    }
+
+    clearNode(body);
+    if (shown === 0) {
+      body.appendChild(el('tr', null, [
+        el('td', {
+          colSpan: 8,
+          className: 'empty-row',
+          text: (state.filterStatus || state.searchQuery)
+            ? 'По текущему фильтру записей не найдено.'
+            : 'Пока нет результатов. Введите или сгенерируйте список и нажмите «Старт».'
+        })
+      ]));
+    } else {
+      body.appendChild(frag);
+    }
+
+    const total = Math.max(shown, Number(state.serverTotal) || 0);
+    $('resultsCountInfo').textContent = 'Показано: ' + shown + ' из ' + total;
+    $('btnLoadMore').classList.toggle('hidden', state.loadedOffset >= state.serverTotal);
+  }
+
+  async function loadResultsFromServer(append = false) {
+    const offset = append ? state.loadedOffset : 0;
+    const params = new URLSearchParams();
+    params.set('limit', String(PAGE_SIZE));
+    params.set('offset', String(offset));
+    if (state.filterStatus) params.set('status', state.filterStatus);
+    if (state.searchQuery) params.set('q', state.searchQuery);
+
+    try {
+      const data = await apiRequest('/api/results?' + params.toString());
+      if (!append) {
+        state.resultsMap.clear();
+        state.resultsOrder = [];
+        state.loadedOffset = 0;
+      }
+      const items = Array.isArray(data && data.items) ? data.items : [];
+      for (const item of items) {
+        upsertResult(item, false);
+      }
+      state.loadedOffset = offset + items.length;
+      state.serverTotal = Number(data && data.total) || items.length;
+      if (data && data.stats) {
+        state.stats = data.stats;
+        renderStats();
+      }
+      renderResultsTable();
+    } catch (err) {
+      toast('Не удалось загрузить результаты: ' + err.message, 'err');
+      appendLog({ ts: new Date().toISOString(), level: 'ERROR', msg: 'GET /api/results: ' + err.message });
+    }
+  }
+
+  // Live Log (capped at 300 lines)
+  function appendLog(entry) {
+    if (!entry) return;
+    const level = String(entry.level || 'INFO').toUpperCase();
+    const ts = formatTime(entry.ts || new Date().toISOString());
+    const msg = String(entry.msg || '');
+
+    state.logs.push({ ts, level, msg });
+    const box = $('logBox');
+    const line = el('div', { className: 'log-line' }, [
+      el('span', { className: 'log-ts', text: '[' + ts + ']' }),
+      el('span', { className: 'log-lvl log-lvl-' + level, text: level }),
+      el('span', { className: 'log-msg', text: msg })
+    ]);
+    box.appendChild(line);
+
+    while (state.logs.length > LOG_CAP) {
+      state.logs.shift();
+      if (box.firstChild) box.removeChild(box.firstChild);
+    }
+
+    $('logCountBadge').textContent = String(state.logs.length);
+    if ($('logAutoScroll').checked) {
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+
+  function clearLogs() {
+    state.logs = [];
+    clearNode($('logBox'));
+    $('logCountBadge').textContent = '0';
+  }
+
+  // SSE Connection with auto-reconnect
+  function connectSSE() {
+    if (state.sseRetryTimer) {
+      clearTimeout(state.sseRetryTimer);
+      state.sseRetryTimer = null;
+    }
+    if (state.sse) {
+      try { state.sse.close(); } catch (_) {}
+      state.sse = null;
+    }
+
+    let es;
+    try {
+      es = new EventSource('/api/events');
+    } catch (_) {
+      setSSEStatus('offline');
+      scheduleSSEReconnect();
+      return;
+    }
+    state.sse = es;
+
+    es.onopen = () => {
+      state.sseRetryMs = 1500;
+      setSSEStatus('open');
+    };
+
+    es.onerror = () => {
+      if (es.readyState === EventSource.CLOSED) {
+        setSSEStatus('offline');
+        scheduleSSEReconnect();
+      } else {
+        setSSEStatus('reconnecting');
+      }
+    };
+
+    es.addEventListener('snapshot', (ev) => {
+      const data = safeParseJSON(ev.data);
+      if (!data) return;
+      if (typeof data.codespaces === 'boolean') state.codespaces = data.codespaces;
+      if (data.state) state.scanState = data.state;
+      if (data.stats) state.stats = data.stats;
+      if (data.proxy_stats) state.proxyStats = data.proxy_stats;
+      renderStats();
+      renderProxyStats();
+      if (Array.isArray(data.results) && data.results.length > 0) {
+        for (const r of data.results) {
+          upsertResult(r, false);
+        }
+        scheduleRenderResults();
+      }
+    });
+
+    es.addEventListener('result', (ev) => {
+      const r = safeParseJSON(ev.data);
+      if (!r || !r.username) return;
+      upsertResult(r, true);
+      scheduleRenderResults();
+    });
+
+    es.addEventListener('stats', (ev) => {
+      const s = safeParseJSON(ev.data);
+      if (!s) return;
+      state.stats = s;
+      renderStats();
+    });
+
+    es.addEventListener('proxy_stats', (ev) => {
+      const ps = safeParseJSON(ev.data);
+      if (!ps) return;
+      state.proxyStats = ps;
+      renderProxyStats();
+    });
+
+    es.addEventListener('log', (ev) => {
+      const entry = safeParseJSON(ev.data);
+      if (entry) appendLog(entry);
+    });
+  }
+
+  function scheduleSSEReconnect() {
+    if (state.sseRetryTimer) return;
+    const delay = state.sseRetryMs;
+    state.sseRetryMs = Math.min(5000, Math.round(state.sseRetryMs * 1.5));
+    state.sseRetryTimer = setTimeout(() => {
+      state.sseRetryTimer = null;
+      connectSSE();
+    }, delay);
+  }
+
+  function safeParseJSON(raw) {
+    try { return JSON.parse(raw); } catch (_) { return null; }
+  }
+
+  // Actions
+  function applyPreset(preset) {
+    document.querySelectorAll('.preset-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.preset === preset);
+    });
+    if (preset === '5') {
+      $('genMinLen').value = '5';
+      $('genMaxLen').value = '5';
+      $('include4Char').checked = false;
+    } else if (preset === '6') {
+      $('genMinLen').value = '6';
+      $('genMaxLen').value = '6';
+      $('include4Char').checked = false;
+    } else if (preset === '5-6') {
+      $('genMinLen').value = '5';
+      $('genMaxLen').value = '6';
+      $('include4Char').checked = false;
+    } else if (preset === '4-5') {
+      $('genMinLen').value = '4';
+      $('genMaxLen').value = '5';
+      $('include4Char').checked = true;
+    }
+  }
+
+  async function handleGenerate() {
+    if (state.genBusy) return;
+    let include4 = $('include4Char').checked;
+    let minLen = clampInt($('genMinLen').value, include4 ? 4 : 5, 32, 5);
+    let maxLen = clampInt($('genMaxLen').value, minLen, 32, Math.max(minLen, 6));
+    $('genMinLen').value = String(minLen);
+    $('genMaxLen').value = String(maxLen);
+
+    const payload = {
+      min_len: minLen,
+      max_len: maxLen,
+      count: clampInt($('genCount').value, 1, 5000, 200),
+      style: $('genStyle').value,
+      prefix: $('genPrefix').value.trim(),
+      suffix: $('genSuffix').value.trim(),
+      alphabet: $('genAlphabet').value.trim(),
+      include_digits: $('genDigits').checked,
+      include_underscore: $('genUnderscore').checked,
+      include_4char: include4,
+      skip_checked: $('skipChecked').checked
+    };
+
+    state.genBusy = true;
+    $('btnGenerate').disabled = true;
+    $('genStatus').textContent = 'Генерация…';
+    try {
+      const data = await apiPostJSON('/api/generate', payload);
+      const list = Array.isArray(data && data.usernames) ? data.usernames : [];
+      const generated = Number(data && data.generated) || list.length;
+      const skipped = Number(data && data.skipped_checked) || 0;
+
+      if (list.length > 0) {
+        const area = $('usernamesInput');
+        const current = area.value.trim();
+        area.value = current ? (current + '\n' + list.join('\n')) : list.join('\n');
+        updateInputCounter();
+      }
+      const msg = 'Сгенерировано: ' + generated + ', пропущено: ' + skipped;
+      $('genStatus').textContent = msg;
+      toast(msg, generated > 0 ? 'ok' : 'warn');
+    } catch (err) {
+      $('genStatus').textContent = 'Ошибка';
+      toast('Ошибка генерации: ' + err.message, 'err');
+    } finally {
+      state.genBusy = false;
+      $('btnGenerate').disabled = false;
+    }
+  }
+
+  async function handleProxyModeChange(mode) {
+    setProxyModeUI(mode);
+    try {
+      const data = await apiPostJSON('/api/proxies/mode', { mode });
+      if (data && data.proxy_stats) {
+        state.proxyStats = data.proxy_stats;
+        renderProxyStats();
+      }
+    } catch (err) {
+      toast('Не удалось сменить режим прокси: ' + err.message, 'err');
+    }
+  }
+
+  async function handleLoadProxiesJSON() {
+    const text = $('proxyTextarea').value.trim();
+    if (!text) {
+      toast('Вставьте прокси или выберите .txt файл', 'warn');
+      return;
+    }
+    const defaultScheme = $('defaultScheme').value;
+    state.proxyBusy = true;
+    $('btnLoadProxies').disabled = true;
+    $('proxyLoadStatus').textContent = 'Загрузка…';
+    try {
+      const data = await apiPostJSON('/api/proxies/load', { text, default_scheme: defaultScheme });
+      applyProxyLoadResponse(data);
+    } catch (err) {
+      $('proxyLoadStatus').textContent = 'Ошибка';
+      toast('Ошибка загрузки прокси: ' + err.message, 'err');
+    } finally {
+      state.proxyBusy = false;
+      $('btnLoadProxies').disabled = false;
+      renderProxyStats();
+    }
+  }
+
+  async function handleUploadProxiesFile(file) {
+    if (!file) return;
+    const form = new FormData();
+    form.append('file', file);
+    form.append('default_scheme', $('defaultScheme').value);
+    state.proxyBusy = true;
+    $('btnUploadProxies').disabled = true;
+    $('proxyLoadStatus').textContent = 'Загрузка файла…';
+    try {
+      const data = await apiRequest('/api/proxies/load', { method: 'POST', body: form });
+      applyProxyLoadResponse(data);
+    } catch (err) {
+      $('proxyLoadStatus').textContent = 'Ошибка';
+      toast('Ошибка загрузки файла прокси: ' + err.message, 'err');
+    } finally {
+      state.proxyBusy = false;
+      $('btnUploadProxies').disabled = false;
+      $('proxyFile').value = '';
+      renderProxyStats();
+    }
+  }
+
+  function applyProxyLoadResponse(data) {
+    const parsed = Number(data && data.parsed) || 0;
+    const rejected = Number(data && data.rejected) || 0;
+    const duplicates = Number(data && data.duplicates) || 0;
+    if (data && data.proxy_stats) {
+      state.proxyStats = data.proxy_stats;
+      renderProxyStats();
+    }
+    const msg = 'Загружено: ' + parsed + ', отклонено: ' + rejected + ', дублей: ' + duplicates;
+    $('proxyLoadStatus').textContent = msg;
+    toast(msg, parsed > 0 ? 'ok' : 'warn');
+  }
+
+  async function handleFetchProxies() {
+    const limit = clampInt($('proxyCheckLimit').value, 1, 300, 150);
+    const timeoutMS = clampInt($('proxyCheckTimeout').value, 1000, 30000, 5000);
+    $('proxyCheckLimit').value = String(limit);
+    $('proxyCheckTimeout').value = String(timeoutMS);
+
+    state.proxyBusy = true;
+    renderProxyStats();
+    try {
+      const data = await apiPostJSON('/api/proxies/fetch', {
+        health_check: true,
+        limit,
+        timeout_ms: timeoutMS
+      });
+      if (data && data.proxy_stats) {
+        state.proxyStats = data.proxy_stats;
+      }
+      const fetched = Number(data && data.fetched) || 0;
+      const alive = Number(state.proxyStats && state.proxyStats.alive) || 0;
+      toast('GitHub прокси: загружено ' + fetched + ', живых ' + alive, alive > 0 ? 'ok' : 'warn');
+    } catch (err) {
+      toast('Ошибка загрузки/проверки GitHub прокси: ' + err.message, 'err');
+    } finally {
+      state.proxyBusy = false;
+      renderProxyStats();
+    }
+  }
+
+  async function handleCheckProxies() {
+    const limit = clampInt($('proxyCheckLimit').value, 1, 300, 150);
+    const timeoutMS = clampInt($('proxyCheckTimeout').value, 1000, 30000, 5000);
+    $('proxyCheckLimit').value = String(limit);
+    $('proxyCheckTimeout').value = String(timeoutMS);
+
+    state.proxyBusy = true;
+    renderProxyStats();
+    try {
+      const data = await apiPostJSON('/api/proxies/check', { limit, timeout_ms: timeoutMS });
+      if (data && data.proxy_stats) {
+        state.proxyStats = data.proxy_stats;
+      }
+      const alive = Number(state.proxyStats && state.proxyStats.alive) || 0;
+      const total = Number(state.proxyStats && state.proxyStats.total) || 0;
+      toast('Проверка завершена: живых ' + alive + ' / ' + total, alive > 0 ? 'ok' : 'warn');
+    } catch (err) {
+      toast('Ошибка проверки прокси: ' + err.message, 'err');
+    } finally {
+      state.proxyBusy = false;
+      renderProxyStats();
+    }
+  }
+
+  async function handleStartScan() {
+    const text = $('usernamesInput').value;
+    if (!text.trim()) {
+      toast('Введите или сгенерируйте хотя бы один username', 'warn');
+      $('usernamesInput').focus();
+      return;
+    }
+
+    const jitterMin = clampInt($('jitterMin').value, 0, 60000, 300);
+    const jitterMax = Math.max(jitterMin, clampInt($('jitterMax').value, 0, 60000, 800));
+    $('jitterMin').value = String(jitterMin);
+    $('jitterMax').value = String(jitterMax);
+
+    const payload = {
+      usernames_text: text,
+      concurrency: clampInt($('concurrencyNum').value, 1, 30, 3),
+      jitter_min_ms: jitterMin,
+      jitter_max_ms: jitterMax,
+      include_4char: $('include4Char').checked,
+      skip_checked: $('skipChecked').checked,
+      max_retries: clampInt($('maxRetries').value, 0, 10, 3),
+      proxy_mode: state.proxyMode
+    };
+
+    try {
+      const data = await apiPostJSON('/api/scan/start', payload);
+      const queued = Number(data && data.queued) || 0;
+      const skipped = Number(data && data.skipped_checked) || 0;
+      const invalid = Number(data && data.invalid_count) || 0;
+      if (data && data.started) {
+        state.scanState = 'running';
+        renderScanState();
+        toast('Запущено: в очереди ' + queued + ', пропущено ' + skipped + ', невалидных ' + invalid, 'ok');
+      } else {
+        toast('Нечего сканировать (в очереди 0, пропущено ' + skipped + ', невалидных ' + invalid + ')', 'warn');
+      }
+    } catch (err) {
+      toast('Не удалось запустить скан: ' + err.message, 'err');
+    }
+  }
+
+  async function handlePauseResume() {
+    try {
+      if (state.scanState === 'paused') {
+        const data = await apiPostJSON('/api/scan/resume', {});
+        state.scanState = (data && data.state) || 'running';
+      } else {
+        const data = await apiPostJSON('/api/scan/pause', {});
+        state.scanState = (data && data.state) || 'paused';
+      }
+      renderScanState();
+    } catch (err) {
+      toast('Ошибка переключения паузы: ' + err.message, 'err');
+    }
+  }
+
+  async function handleStop() {
+    try {
+      const data = await apiPostJSON('/api/scan/stop', {});
+      state.scanState = (data && data.state) || 'idle';
+      renderScanState();
+      toast('Сканирование остановлено', 'warn');
+    } catch (err) {
+      toast('Ошибка остановки: ' + err.message, 'err');
+    }
+  }
+
+  async function rescanUsername(username, include4) {
+    const key = String(username || '').replace(/^@+/, '').toLowerCase();
+    if (!key || state.rescanning.has(key)) return;
+    state.rescanning.add(key);
+    scheduleRenderResults();
+
+    try {
+      const updated = await apiPostJSON('/api/rescan', {
+        username: key,
+        include_4char: Boolean(include4)
+      });
+      if (updated && updated.username) {
+        upsertResult(updated, false);
+        toast('@' + key + ' → ' + updated.status, updated.status === 'AVAILABLE' ? 'ok' : 'info');
+      }
+    } catch (err) {
+      toast('Ошибка перепроверки @' + key + ': ' + err.message, 'err');
+    } finally {
+      state.rescanning.delete(key);
+      scheduleRenderResults();
+    }
+  }
+
+  async function handleCopyAvailable() {
+    let lines = [];
+    try {
+      const resp = await fetch('/api/export/available.txt', { headers: { Accept: 'text/plain' } });
+      if (resp.ok) {
+        const raw = await resp.text();
+        lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      }
+    } catch (_) {
+      lines = [];
+    }
+
+    if (lines.length === 0) {
+      for (const key of state.resultsOrder) {
+        const r = state.resultsMap.get(key);
+        if (r && r.status === 'AVAILABLE') {
+          lines.push(String(r.username).replace(/^@+/, ''));
+        }
+      }
+    }
+
+    if (lines.length === 0) {
+      toast('Нет свободных (AVAILABLE) username для копирования', 'warn');
+      return;
+    }
+
+    const text = lines.join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Скопировано AVAILABLE: ' + lines.length, 'ok');
+    } catch (_) {
+      // Safe fallback without innerHTML
+      const ta = el('textarea', { readonly: 'readonly', style: 'position:fixed; left:-9999px; top:0;' });
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        toast('Скопировано AVAILABLE: ' + lines.length, 'ok');
+      } catch (e2) {
+        toast('Браузер запретил доступ к буферу обмена', 'err');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+  }
+
+  // Event binding
+  function bindEvents() {
+    $('usernamesInput').addEventListener('input', updateInputCounter);
+
+    $('btnUploadUsernames').addEventListener('click', () => $('usernamesFile').click());
+    $('usernamesFile').addEventListener('change', async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        $('usernamesInput').value = text;
+        updateInputCounter();
+        const cnt = cleanUsernamesPreview(text).length;
+        toast('Файл загружен: ' + cnt + ' уникальных имён', 'ok');
+      } catch (err) {
+        toast('Не удалось прочитать файл: ' + err.message, 'err');
+      } finally {
+        $('usernamesFile').value = '';
+      }
+    });
+
+    $('btnClearUsernames').addEventListener('click', () => {
+      $('usernamesInput').value = '';
+      updateInputCounter();
+    });
+
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+    });
+
+    $('include4Char').addEventListener('change', () => {
+      const checked = $('include4Char').checked;
+      const minInput = $('genMinLen');
+      if (!checked && parseInt(minInput.value, 10) < 5) {
+        minInput.value = '5';
+      }
+    });
+
+    $('genMinLen').addEventListener('change', () => {
+      const val = parseInt($('genMinLen').value, 10);
+      if (val === 4) $('include4Char').checked = true;
+    });
+
+    $('btnGenerate').addEventListener('click', handleGenerate);
+
+    // Sync concurrency range + number
+    $('concurrencyRange').addEventListener('input', () => {
+      $('concurrencyNum').value = $('concurrencyRange').value;
+      updateConcurrencyWarning();
+    });
+    $('concurrencyNum').addEventListener('input', () => {
+      const v = clampInt($('concurrencyNum').value, 1, 30, 3);
+      $('concurrencyRange').value = String(v);
+      updateConcurrencyWarning();
+    });
+    $('concurrencyNum').addEventListener('blur', () => {
+      const v = clampInt($('concurrencyNum').value, 1, 30, 3);
+      $('concurrencyNum').value = String(v);
+      $('concurrencyRange').value = String(v);
+      updateConcurrencyWarning();
+    });
+
+    document.querySelectorAll('.seg-btn[data-proxy-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => handleProxyModeChange(btn.dataset.proxyMode));
+    });
+
+    $('btnUploadProxies').addEventListener('click', () => $('proxyFile').click());
+    $('proxyFile').addEventListener('change', (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (file) handleUploadProxiesFile(file);
+    });
+    $('btnLoadProxies').addEventListener('click', handleLoadProxiesJSON);
+    $('btnFetchProxies').addEventListener('click', handleFetchProxies);
+    $('btnCheckProxies').addEventListener('click', handleCheckProxies);
+
+    $('btnStart').addEventListener('click', handleStartScan);
+    $('btnPauseResume').addEventListener('click', handlePauseResume);
+    $('btnStop').addEventListener('click', handleStop);
+
+    $('btnCopyAvailable').addEventListener('click', handleCopyAvailable);
+    $('btnLoadMore').addEventListener('click', () => loadResultsFromServer(true));
+    $('btnRefreshResults').addEventListener('click', () => loadResultsFromServer(false));
+    $('btnClearLog').addEventListener('click', clearLogs);
+
+    $('searchInput').addEventListener('input', () => {
+      state.searchQuery = $('searchInput').value.trim().replace(/^@+/, '').toLowerCase();
+      renderResultsTable();
+      if (state.searchTimer) clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(() => loadResultsFromServer(false), 260);
+    });
+  }
+
+  // Initial hydration
+  async function init() {
+    buildStatCardsAndFilters();
+    bindEvents();
+    updateInputCounter();
+    renderStats();
+    renderProxyStats();
+
+    try {
+      const health = await apiRequest('/api/health');
+      if (health) {
+        if (health.version) $('versionBadge').textContent = 'v' + String(health.version).replace(/^v/i, '');
+        if (typeof health.codespaces === 'boolean') state.codespaces = health.codespaces;
+        if (health.state) state.scanState = health.state;
+        renderScanState();
+      }
+    } catch (err) {
+      appendLog({ ts: new Date().toISOString(), level: 'WARN', msg: 'health check: ' + err.message });
+    }
+
+    try {
+      const status = await apiRequest('/api/scan/status');
+      if (status) {
+        if (typeof status.codespaces === 'boolean') state.codespaces = status.codespaces;
+        if (status.state) state.scanState = status.state;
+        if (status.stats) state.stats = status.stats;
+        if (status.proxy_stats) state.proxyStats = status.proxy_stats;
+        renderStats();
+        renderProxyStats();
+      }
+    } catch (err) {
+      appendLog({ ts: new Date().toISOString(), level: 'WARN', msg: 'scan/status: ' + err.message });
+    }
+
+    await loadResultsFromServer(false);
+    connectSSE();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>

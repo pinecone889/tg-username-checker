@@ -1,0 +1,266 @@
+package fragment
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/net/proxy"
+
+	"github.com/pinecone889/tg-username-checker/internal/model"
+)
+
+// DefaultBaseURL is the live Fragment.com origin.
+const DefaultBaseURL = "https://fragment.com"
+
+const (
+	defaultTimeout    = 15 * time.Second
+	maxBodyBytes      = 2 << 20 // 2 MiB
+	maxHealthBytes    = 512 << 10
+	defaultUserAgent  = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	defaultAcceptLang = "en-US,en;q=0.9"
+)
+
+var (
+	reURLUserinfo      = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@`)
+	errProxyKillSwitch = errors.New("proxy kill-switch: blocked non-proxy dial")
+)
+
+type killSwitchDialer struct {
+	allowedHostPort string
+	dialer          *net.Dialer
+}
+
+func newKillSwitchDialer(allowedHostPort string, timeout time.Duration) *killSwitchDialer {
+	return &killSwitchDialer{
+		allowedHostPort: allowedHostPort,
+		dialer: &net.Dialer{
+			Timeout:   timeout,
+			KeepAlive: 30 * time.Second,
+		},
+	}
+}
+
+func (k *killSwitchDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if !sameHostPort(addr, k.allowedHostPort) {
+		return nil, errProxyKillSwitch
+	}
+	return k.dialer.DialContext(ctx, network, addr)
+}
+
+func (k *killSwitchDialer) Dial(network, addr string) (net.Conn, error) {
+	return k.DialContext(context.Background(), network, addr)
+}
+
+func sameHostPort(a, b string) bool {
+	ha, pa, errA := net.SplitHostPort(a)
+	hb, pb, errB := net.SplitHostPort(b)
+	if errA != nil || errB != nil || pa != pb {
+		return false
+	}
+	return strings.EqualFold(strings.Trim(ha, "[]"), strings.Trim(hb, "[]"))
+}
+
+// NewHTTPClient creates an HTTP client enforcing TLS 1.2+ with strict
+// certificate verification and no cookie jar. Pass proxyEntry == nil for direct
+// connections (system proxy env vars are intentionally ignored).
+func NewHTTPClient(proxyEntry *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+
+	transport := &http.Transport{
+		Proxy: nil,
+		TLSClientConfig: &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: false,
+		},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   20,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+
+	if proxyEntry != nil {
+		scheme := strings.ToLower(strings.TrimSpace(proxyEntry.Scheme))
+		host := strings.Trim(strings.TrimSpace(proxyEntry.Host), "[]")
+		if host == "" || proxyEntry.Port < 1 || proxyEntry.Port > 65535 {
+			return nil, errors.New("invalid proxy host or port")
+		}
+		hostPort := net.JoinHostPort(host, strconv.Itoa(proxyEntry.Port))
+		ks := newKillSwitchDialer(hostPort, timeout)
+
+		switch scheme {
+		case "http", "https":
+			u := &url.URL{
+				Scheme: scheme,
+				Host:   hostPort,
+			}
+			if proxyEntry.Username != "" || proxyEntry.Password != "" {
+				u.User = url.UserPassword(proxyEntry.Username, proxyEntry.Password)
+			}
+			transport.Proxy = http.ProxyURL(u)
+			transport.DialContext = ks.DialContext
+		case "socks4", "socks4a":
+			d := newSOCKS4Dialer(hostPort, proxyEntry.Username, ks, timeout)
+			transport.DialContext = d.DialContext
+		case "socks5", "socks5h":
+			var auth *proxy.Auth
+			if proxyEntry.Username != "" || proxyEntry.Password != "" {
+				auth = &proxy.Auth{
+					User:     proxyEntry.Username,
+					Password: proxyEntry.Password,
+				}
+			}
+			dialer, err := proxy.SOCKS5("tcp", hostPort, auth, ks)
+			if err != nil {
+				return nil, fmt.Errorf("socks5 client setup failed: %s", sanitizeErrString(err.Error()))
+			}
+			if cd, ok := dialer.(proxy.ContextDialer); ok {
+				transport.DialContext = cd.DialContext
+			} else {
+				transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return dialer.Dial(network, addr)
+				}
+			}
+		default:
+			return nil, fmt.Errorf("unsupported proxy scheme %q", scheme)
+		}
+	}
+
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		Jar:       nil,
+	}, nil
+}
+
+// CheckUsername fetches {baseURL}/username/{username} with no cookies or auth
+// headers and parses the Fragment.com response.
+func CheckUsername(ctx context.Context, client *http.Client, baseURL, username string, isFourChar bool) model.CheckResult {
+	normalizedUser := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@"))
+	res := model.CheckResult{
+		Username:   normalizedUser,
+		IsFourChar: isFourChar,
+		CheckedAt:  time.Now().UTC().Format(time.RFC3339),
+	}
+
+	if baseURL == "" {
+		baseURL = DefaultBaseURL
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+
+	if client == nil {
+		var err error
+		client, err = NewHTTPClient(nil, defaultTimeout)
+		if err != nil {
+			res.Status = model.StatusError
+			res.Details = sanitizeError(err)
+			return res
+		}
+	}
+
+	targetURL := baseURL + "/username/" + url.PathEscape(normalizedUser)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		res.Status = model.StatusError
+		res.Details = sanitizeError(err)
+		return res
+	}
+	setBrowserHeaders(req)
+
+	start := time.Now()
+	resp, err := client.Do(req)
+	res.LatencyMS = time.Since(start).Milliseconds()
+	if err != nil {
+		res.Status = model.StatusError
+		res.Details = sanitizeError(err)
+		return res
+	}
+	defer resp.Body.Close()
+
+	res.HTTPStatus = resp.StatusCode
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	if err != nil {
+		res.Status = model.StatusError
+		res.Details = fmt.Sprintf("read body failed: %s", sanitizeError(err))
+		return res
+	}
+
+	finalURL := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+
+	status, details := ParseResponse(resp.StatusCode, finalURL, string(bodyBytes), normalizedUser, isFourChar)
+	res.Status = status
+	res.Details = details
+	return res
+}
+
+// CheckProxyReachable verifies that client can fetch targetURL with HTTP 200
+// and without triggering a Cloudflare challenge.
+func CheckProxyReachable(ctx context.Context, client *http.Client, targetURL string) (latencyMS int64, ok bool, reason string) {
+	if targetURL == "" {
+		targetURL = DefaultBaseURL
+	}
+	if client == nil {
+		return 0, false, "nil http client"
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return 0, false, sanitizeError(err)
+	}
+	setBrowserHeaders(req)
+
+	start := time.Now()
+	resp, err := client.Do(req)
+	latencyMS = time.Since(start).Milliseconds()
+	if err != nil {
+		return latencyMS, false, sanitizeError(err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxHealthBytes))
+	if err != nil {
+		return latencyMS, false, fmt.Sprintf("read body failed: %s", sanitizeError(err))
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return latencyMS, false, fmt.Sprintf("HTTP %d", resp.StatusCode)
+	}
+	if containsCloudflareMarker(strings.ToLower(string(bodyBytes))) {
+		return latencyMS, false, "Cloudflare challenge"
+	}
+	return latencyMS, true, "OK"
+}
+
+func setBrowserHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", defaultAcceptLang)
+}
+
+func sanitizeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return sanitizeErrString(err.Error())
+}
+
+func sanitizeErrString(msg string) string {
+	return reURLUserinfo.ReplaceAllString(msg, "${1}***@")
+}

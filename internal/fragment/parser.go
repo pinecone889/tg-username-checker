@@ -1,0 +1,216 @@
+package fragment
+
+import (
+	"fmt"
+	"html"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/pinecone889/tg-username-checker/internal/model"
+)
+
+const fourCharAuctionSuffix = " | Только аукцион/покупка на Fragment (бесплатной регистрации 4-символьных нет)"
+
+var cloudflareMarkers = []string{
+	"cf-browser-verification",
+	"challenge-platform",
+	"just a moment...",
+	"attention required! | cloudflare",
+	"cf-turnstile",
+}
+
+var (
+	reHeaderStatus = regexp.MustCompile(`(?is)<[a-z0-9]+\b[^>]*class\s*=\s*["'][^"']*\btm-section-header-status\b[^"']*\b(tm-status-(?:avail|taken|unavail|banned))\b[^"']*["'][^>]*>(.*?)</[a-z0-9]+>`)
+	reHeaderStatusRev = regexp.MustCompile(`(?is)<[a-z0-9]+\b[^>]*class\s*=\s*["'][^"']*\b(tm-status-(?:avail|taken|unavail|banned))\b[^"']*\btm-section-header-status\b[^"']*["'][^>]*>(.*?)</[a-z0-9]+>`)
+	reAnyStatus    = regexp.MustCompile(`(?is)<[a-z0-9]+\b[^>]*class\s*=\s*["'][^"']*\b(tm-status-(?:avail|taken|unavail|banned))\b[^"']*["'][^>]*>(.*?)</[a-z0-9]+>`)
+	reTags         = regexp.MustCompile(`(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>|<[^>]+>`)
+	reTableStart   = regexp.MustCompile(`(?is)<table\b`)
+	reWhitespace   = regexp.MustCompile(`\s+`)
+)
+
+type statusMatch struct {
+	class string
+	text  string
+}
+
+// ParseResponse converts an HTTP response from fragment.com into a canonical
+// Status and detail string.
+func ParseResponse(httpStatus int, finalURL string, body string, username string, isFourChar bool) (model.Status, string) {
+	lowerBody := strings.ToLower(body)
+	hasCF := containsCloudflareMarker(lowerBody)
+
+	// 1. Evaluate HTTP status before HTML parsing.
+	switch httpStatus {
+	case 429:
+		return model.StatusRateLimited, "HTTP 429 Too Many Requests"
+	case 403, 503:
+		if hasCF {
+			return model.StatusBlocked, fmt.Sprintf("HTTP %d (Cloudflare challenge)", httpStatus)
+		}
+		return model.StatusBlocked, fmt.Sprintf("HTTP %d", httpStatus)
+	case 200:
+		// proceed below
+	default:
+		return model.StatusError, fmt.Sprintf("HTTP %d", httpStatus)
+	}
+
+	// 2. Evaluate Cloudflare challenge markers before Fragment HTML parsing.
+	if hasCF {
+		return model.StatusBlocked, "Cloudflare challenge"
+	}
+
+	target := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@"))
+	isQueryRedirect := isQueryURL(finalURL)
+
+	// 3. Isolate the exact data-username="@{username}" row when present.
+	row, foundRow := extractExactUserRow(body, target)
+
+	var status model.Status
+	var details string
+
+	if foundRow {
+		matches := findStatusMatches(row, false)
+		hasBanned := strings.Contains(strings.ToLower(row), "tm-status-banned")
+		status, details = mapStatusMatches(matches, hasBanned, row)
+	} else if isQueryRedirect {
+		snippet := compactSnippet(body, 120)
+		if snippet == "" {
+			return model.StatusUnknown, fmt.Sprintf("no exact row for @%s on query page", target)
+		}
+		return model.StatusUnknown, fmt.Sprintf("no exact row for @%s on query page: %s", target, snippet)
+	} else {
+		// On direct /username/{u} pages, inspect the header section before any
+		// similar-usernames table so neighboring rows never pollute the result.
+		headerScope := body
+		if loc := reTableStart.FindStringIndex(body); loc != nil {
+			headerScope = body[:loc[0]]
+		}
+		hasBanned := strings.Contains(strings.ToLower(headerScope), "tm-status-banned")
+		matches := findStatusMatches(headerScope, true)
+		if len(matches) == 0 {
+			matches = findStatusMatches(headerScope, false)
+		}
+		status, details = mapStatusMatches(matches, hasBanned, headerScope)
+	}
+
+	if isFourChar && (status == model.StatusAvailable || status == model.StatusAuction) {
+		details += fourCharAuctionSuffix
+	}
+	return status, details
+}
+
+func containsCloudflareMarker(lowerBody string) bool {
+	for _, marker := range cloudflareMarkers {
+		if strings.Contains(lowerBody, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isQueryURL(rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		if u.Query().Has("query") {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToLower(rawURL), "?query=")
+}
+
+func extractExactUserRow(body, username string) (string, bool) {
+	if username == "" {
+		return "", false
+	}
+	pattern := `(?is)<tr\b[^>]*\bdata-username\s*=\s*["']@` + regexp.QuoteMeta(username) + `["'][^>]*>.*?</tr>`
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return "", false
+	}
+	row := re.FindString(body)
+	if row == "" {
+		return "", false
+	}
+	return row, true
+}
+
+func findStatusMatches(scope string, headerOnly bool) []statusMatch {
+	var raw [][]string
+	if headerOnly {
+		raw = append(raw, reHeaderStatus.FindAllStringSubmatch(scope, -1)...)
+		raw = append(raw, reHeaderStatusRev.FindAllStringSubmatch(scope, -1)...)
+	} else {
+		raw = reAnyStatus.FindAllStringSubmatch(scope, -1)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]statusMatch, 0, len(raw))
+	for _, m := range raw {
+		out = append(out, statusMatch{
+			class: strings.ToLower(strings.TrimSpace(m[1])),
+			text:  cleanHTMLText(m[2]),
+		})
+	}
+	return out
+}
+
+func mapStatusMatches(matches []statusMatch, hasBanned bool, fallbackScope string) (model.Status, string) {
+	// Prefer explicit non-banned status tokens first so Sold + BANNED maps to
+	// SOLD ("Sold (BANNED on Fragment)") instead of standalone BLOCKED.
+	for _, m := range matches {
+		lowerText := strings.ToLower(m.text)
+		switch m.class {
+		case "tm-status-avail":
+			label := m.text
+			if label == "" {
+				label = "Available"
+			}
+			return model.StatusAuction, label
+		case "tm-status-taken":
+			label := m.text
+			if label == "" {
+				label = "Taken"
+			}
+			return model.StatusTaken, label
+		case "tm-status-unavail":
+			if strings.Contains(lowerText, "sold") {
+				if hasBanned {
+					return model.StatusSold, "Sold (BANNED on Fragment)"
+				}
+				return model.StatusSold, "Sold"
+			}
+			if strings.Contains(lowerText, "unavailable") {
+				return model.StatusAvailable, "Unavailable"
+			}
+		}
+	}
+
+	if hasBanned {
+		return model.StatusBlocked, "BANNED on Fragment"
+	}
+
+	snippet := compactSnippet(fallbackScope, 120)
+	if snippet == "" {
+		return model.StatusUnknown, "unrecognized Fragment response"
+	}
+	return model.StatusUnknown, snippet
+}
+
+func cleanHTMLText(s string) string {
+	stripped := reTags.ReplaceAllString(s, " ")
+	unescaped := html.UnescapeString(stripped)
+	return strings.TrimSpace(reWhitespace.ReplaceAllString(unescaped, " "))
+}
+
+func compactSnippet(s string, maxChars int) string {
+	cleaned := cleanHTMLText(s)
+	runes := []rune(cleaned)
+	if len(runes) <= maxChars {
+		return cleaned
+	}
+	return strings.TrimSpace(string(runes[:maxChars])) + "..."
+}

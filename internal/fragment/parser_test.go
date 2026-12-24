@@ -1,0 +1,187 @@
+package fragment
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/pinecone889/tg-username-checker/internal/model"
+)
+
+func TestParseResponse_HTTPAndCloudflarePreChecks(t *testing.T) {
+	// HTTP status takes precedence even when body looks like valid Fragment HTML.
+	availHTML := `<span class="tm-section-header-status tm-status-avail">Available</span>`
+
+	if st, _ := ParseResponse(429, "https://fragment.com/username/testu", availHTML, "testu", false); st != model.StatusRateLimited {
+		t.Fatalf("429 -> %v, want RATE_LIMITED", st)
+	}
+	if st, det := ParseResponse(403, "https://fragment.com/username/testu", availHTML, "testu", false); st != model.StatusBlocked || !strings.Contains(det, "403") {
+		t.Fatalf("403 -> (%v, %q), want BLOCKED", st, det)
+	}
+	if st, det := ParseResponse(503, "https://fragment.com/username/testu", "cf-browser-verification", "testu", false); st != model.StatusBlocked || !strings.Contains(det, "Cloudflare") {
+		t.Fatalf("503 CF -> (%v, %q), want BLOCKED with Cloudflare", st, det)
+	}
+	if st, det := ParseResponse(500, "https://fragment.com/username/testu", availHTML, "testu", false); st != model.StatusError || !strings.Contains(det, "500") {
+		t.Fatalf("500 -> (%v, %q), want ERROR", st, det)
+	}
+
+	markers := []string{
+		`<div id="cf-browser-verification">checking</div>`,
+		`<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>`,
+		`<title>Just a moment...</title>`,
+		`<title>Attention Required! | Cloudflare</title>`,
+		`<div class="cf-turnstile"></div>`,
+	}
+	for _, m := range markers {
+		body := availHTML + m
+		st, det := ParseResponse(200, "https://fragment.com/username/testu", body, "testu", true)
+		if st != model.StatusBlocked || det != "Cloudflare challenge" {
+			t.Fatalf("CF marker %q -> (%v, %q), want (BLOCKED, Cloudflare challenge)", m, st, det)
+		}
+	}
+}
+
+func TestParseResponse_Live2026Patterns(t *testing.T) {
+	tests := []struct {
+		name       string
+		finalURL   string
+		username   string
+		isFourChar bool
+		body       string
+		wantStatus model.Status
+		wantSub    string
+	}{
+		{
+			name:       "durov taken",
+			finalURL:   "https://fragment.com/username/durov",
+			username:   "durov",
+			body:       `<span class="tm-section-header-status tm-status-taken">Taken</span><table><tr data-username="@other"><td class="tm-status-avail">On auction</td></tr></table>`,
+			wantStatus: model.StatusTaken,
+			wantSub:    "Taken",
+		},
+		{
+			name:       "crypto sold",
+			finalURL:   "https://fragment.com/username/crypto",
+			username:   "crypto",
+			body:       `<span class="tm-section-header-status tm-status-unavail">Sold</span>`,
+			wantStatus: model.StatusSold,
+			wantSub:    "Sold",
+		},
+		{
+			name:       "abcd banned and sold",
+			finalURL:   "https://fragment.com/username/abcd",
+			username:   "abcd",
+			isFourChar: true,
+			body:       `<span class="tm-section-header-status tm-status-banned">BANNED</span><span class="tm-section-header-status tm-status-unavail">Sold</span>`,
+			wantStatus: model.StatusSold,
+			wantSub:    "Sold (BANNED on Fragment)",
+		},
+		{
+			name:       "taya on auction",
+			finalURL:   "https://fragment.com/username/taya",
+			username:   "taya",
+			isFourChar: true,
+			body:       `<span class="tm-section-header-status tm-status-avail">On auction</span>`,
+			wantStatus: model.StatusAuction,
+			wantSub:    "Только аукцион/покупка на Fragment",
+		},
+		{
+			name:       "xzqw available with 4char note",
+			finalURL:   "https://fragment.com/username/xzqw",
+			username:   "xzqw",
+			isFourChar: true,
+			body:       `<span class="tm-section-header-status tm-status-avail">Available</span>`,
+			wantStatus: model.StatusAuction,
+			wantSub:    "Только аукцион/покупка на Fragment",
+		},
+		{
+			name:       "for sale maps to auction",
+			finalURL:   "https://fragment.com/username/forexample",
+			username:   "forexample",
+			body:       `<span class="tm-section-header-status tm-status-avail">For sale</span>`,
+			wantStatus: model.StatusAuction,
+			wantSub:    "For sale",
+		},
+		{
+			name:       "standalone banned maps to blocked",
+			finalURL:   "https://fragment.com/username/badname",
+			username:   "badname",
+			body:       `<span class="tm-section-header-status tm-status-banned">BANNED</span>`,
+			wantStatus: model.StatusBlocked,
+			wantSub:    "BANNED on Fragment",
+		},
+		{
+			name:       "header class reversed order",
+			finalURL:   "https://fragment.com/username/revorder",
+			username:   "revorder",
+			body:       `<div class="tm-status-taken tm-section-header-status">Taken</div>`,
+			wantStatus: model.StatusTaken,
+			wantSub:    "Taken",
+		},
+		{
+			name:       "query redirect isolates exact row",
+			finalURL:   "https://fragment.com/?query=zqxwvk94821m",
+			username:   "zqxwvk94821m",
+			body: `<table>
+				<tr class="tm-row-selectable" data-username="@zqxwvk94821x"><td class="tm-status-avail">On auction</td></tr>
+				<tr class="tm-row-selectable js-auction-unavail" data-username="@zqxwvk94821m"><td class="tm-status-unavail">Unavailable</td></tr>
+				<tr class="tm-row-selectable" data-username="@zqxwvk94821ma"><td class="tm-status-taken">Taken</td></tr>
+			</table>`,
+			wantStatus: model.StatusAvailable,
+			wantSub:    "Unavailable",
+		},
+		{
+			name:       "query redirect without exact row returns unknown instead of neighbor",
+			finalURL:   "https://fragment.com/?query=missingname",
+			username:   "missingname",
+			body: `<table>
+				<tr class="tm-row-selectable" data-username="@missingname2"><td class="tm-status-avail">On auction</td></tr>
+				<tr class="tm-row-selectable" data-username="@other"><td class="tm-status-taken">Taken</td></tr>
+			</table>`,
+			wantStatus: model.StatusUnknown,
+			wantSub:    "no exact row",
+		},
+		{
+			name:       "4char available appends fragment-only note",
+			finalURL:   "https://fragment.com/?query=zqxw",
+			username:   "zqxw",
+			isFourChar: true,
+			body:       `<table><tr data-username="@zqxw"><td class="tm-status-unavail">Unavailable</td></tr></table>`,
+			wantStatus: model.StatusAvailable,
+			wantSub:    "Только аукцион/покупка на Fragment",
+		},
+		{
+			name:       "footer banned row does not taint header sold",
+			finalURL:   "https://fragment.com/username/cleansold",
+			username:   "cleansold",
+			body:       `<span class="tm-section-header-status tm-status-unavail">Sold</span><table><tr data-username="@bannedother"><td class="tm-status-banned">BANNED</td></tr></table>`,
+			wantStatus: model.StatusSold,
+			wantSub:    "Sold",
+		},
+		{
+			name:       "unknown response returns compact snippet",
+			finalURL:   "https://fragment.com/username/weirdpage",
+			username:   "weirdpage",
+			body:       `<html><head><style>.x{color:red}</style></head><body><p>` + strings.Repeat("hello world ", 25) + `</p></body></html>`,
+			wantStatus: model.StatusUnknown,
+			wantSub:    "hello world",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st, det := ParseResponse(200, tc.finalURL, tc.body, tc.username, tc.isFourChar)
+			if st != tc.wantStatus {
+				t.Fatalf("status = %v, want %v (details=%q)", st, tc.wantStatus, det)
+			}
+			if tc.wantSub != "" && !strings.Contains(det, tc.wantSub) {
+				t.Fatalf("details = %q, want substring %q", det, tc.wantSub)
+			}
+			if tc.name == "footer banned row does not taint header sold" && strings.Contains(det, "BANNED") {
+				t.Fatalf("unexpected BANNED in details: %q", det)
+			}
+			if tc.name == "unknown response returns compact snippet" && len([]rune(det)) > 130 {
+				t.Fatalf("snippet too long (%d runes): %q", len([]rune(det)), det)
+			}
+		})
+	}
+}

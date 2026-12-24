@@ -1,0 +1,13 @@
+*.db
+*.sqlite*
+data/
+exports/
+logs/
+*proxies*.txt
+.venv/
+__pycache__/
+.env
+bin/
+*.exe
+*.test
+coverage.out

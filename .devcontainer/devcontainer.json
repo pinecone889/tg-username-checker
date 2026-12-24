@@ -1,0 +1,19 @@
+{
+  "name": "TG Username Checker",
+  "image": "mcr.microsoft.com/devcontainers/go:1.26-bookworm",
+  "postCreateCommand": "go build -o bin/tg-checker ./cmd/server",
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": {
+      "label": "TG Username Checker",
+      "onAutoForward": "openPreview"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "golang.go"
+      ]
+    }
+  }
+}
