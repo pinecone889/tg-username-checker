@@ -1,35 +1,91 @@
-# TG Username Checker
+<p align="center">
+  <img src="docs/banner.png" alt="TG Username Checker" width="100%">
+</p>
 
-Веб-приложение на Go для проверки доступности юзернеймов Telegram через `fragment.com`. Хранит историю в SQLite через `modernc.org/sqlite` (без CGo) и отдаёт встроенный HTML/CSS/JS интерфейс с обновлениями через SSE. Node.js, сборщики и внешние CDN не нужны.
+<h1 align="center">TG Username Checker</h1>
 
-## Что умеет
+<p align="center">
+  Быстрый чекер юзернеймов Telegram через Fragment.com с веб-интерфейсом, прокси-пулом, TCP Kill Switch и SQLite одним бинарником на Go
+</p>
 
-- **Валидация и генератор.** Проверяет строгие правила Telegram (5–32 символа, опционально 4-символьные имена только для Fragment), очищает `@`, пробелы, запятые и дубли. Генерирует читаемые `cv`/`vc`/`mixed` варианты с пропуском уже проверенных.
-- **Парсер Fragment.com (2026).** Сначала проверяет HTTP-статусы (`429`, `403`, `503`) и маркеры Cloudflare, потом HTML. На редиректах `/?query=` изолирует только строку `data-username="@{username}"`, чтобы соседние результаты не давали ложных `AUCTION` или `TAKEN`.
-- **Прокси.** Поддерживает `Direct`, загрузку своего `.txt` (`ip:port`, `scheme://ip:port`, `scheme://user:pass@ip:port`, `user:pass@ip:port`, `ip:port:user:pass`, bracketed IPv6) и публичные списки с GitHub. Проводит pre-flight проверку доступности Fragment.com и отправляет прокси в карантин после 2 подряд ошибок, `403` или `429`.
-- **База и экспорт.** Пишет результаты в `data/history.db` (SQLite, WAL). Кнопка Rescan перепроверяет одно имя, пересчитывает счётчики и сразу обновляет `available.txt`, `results.csv` и `results.json`.
+<p align="center">
+  <a href="https://github.com/pinecone889/tg-username-checker/actions/workflows/ci.yml"><img src="https://github.com/pinecone889/tg-username-checker/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/pinecone889/tg-username-checker/releases/latest"><img src="https://img.shields.io/github/v/release/pinecone889/tg-username-checker?color=10b981" alt="Release"></a>
+  <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.26+">
+  <img src="https://img.shields.io/badge/SQLite-Pure--Go%20WAL-003B57?logo=sqlite&logoColor=white" alt="SQLite Pure-Go WAL">
+  <img src="https://img.shields.io/badge/Web%20UI-Zero%20Node.js%20%2F%20SSE-38bdf8" alt="Zero Node.js Web UI">
+  <img src="https://img.shields.io/badge/Proxy-TCP%20Kill%20Switch-10b981" alt="Proxy TCP Kill Switch">
+</p>
 
-## Локальный запуск
+<p align="center">
+  <a href="https://codespaces.new/pinecone889/tg-username-checker"><img src="https://github.com/codespaces/badge.svg" alt="Open in GitHub Codespaces"></a>
+</p>
 
-Понадобится Go 1.26+. В Codespaces версия ставится автоматически.
+---
 
-### Windows (PowerShell)
+Один бинарник запускает HTTP-сервер с русскоязычным интерфейсом и стримом событий через SSE. Node.js, сборщики, внешние CDN и CGo не нужны. Вся история проверок лежит в локальном SQLite, а экспорт обновляется атомарно.
+
+## Возможности
+
+| Возможность | Как работает |
+| --- | --- |
+| **Скорость на Go** | Асинхронный пул горутин (`1–30`), jitter, экспоненциальный backoff и очередь повторов без блокировок при массовых `429`. |
+| **Парсер Fragment.com (2026)** | Сначала проверяет HTTP-статусы (`429`, `403`, `503`) и маркеры Cloudflare, потом HTML. На редиректах `/?query=` изолирует строку `data-username="@{username}"`, чтобы соседние результаты не давали ложных `AUCTION` или `TAKEN`. |
+| **Proxy Kill Switch** | В режимах прокси сетевой `killSwitchDialer` обрывает любое соединение мимо заданного `host:port` (DNS резолвится удалённо через HTTP `CONNECT`, SOCKS4a или SOCKS5). При нуле живых прокси движок останавливает скан и отказывает в `Rescan`, не трогая основной IP. |
+| **Менеджер прокси** | Три режима: `Direct`, свой `.txt` (`ip:port`, `scheme://ip:port`, `scheme://user:pass@ip:port`, `user:pass@ip:port`, `ip:port:user:pass`, bracketed IPv6) и загрузка из трёх открытых списков GitHub. Есть pre-flight проверка и карантин после 2 подряд ошибок, `403` или `429`. |
+| **Валидатор и генератор** | Строгие правила Telegram (5–32 символа, опционально 4-символьные имена только для Fragment), очистка `@`, пробелов, запятых и дублей. Генератор читаемых `cv`/`vc`/`mixed` ников умеет пропускать уже проверенные. |
+| **SQLite WAL и экспорт** | Хранит историю в `data/history.db` (`modernc.org/sqlite`, WAL). Кнопка `Rescan` перепроверяет одно имя, пересчитывает счётчики и сразу перезаписывает `available.txt`, `results.csv` и `results.json`. |
+
+## Быстрый старт
+
+### 1. Готовый бинарник (без установки Go)
+
+Скачайте сборку под свою ОС из раздела [Releases](https://github.com/pinecone889/tg-username-checker/releases/latest):
+
+- Windows: `tg-username-checker-windows-amd64.exe`
+- Linux: `tg-username-checker-linux-amd64`
+- macOS (Apple Silicon): `tg-username-checker-darwin-arm64`
+
+Контрольные суммы лежат рядом в `SHA256SUMS.txt`. Запустите файл и откройте `http://localhost:8000` (сервер слушает `0.0.0.0:8000`).
+
+На Linux и macOS сначала выдайте право на запуск:
+
+```bash
+chmod +x ./tg-username-checker-*
+./tg-username-checker-*
+```
+
+### 2. Локальная сборка из исходников
+
+Понадобится Go 1.26+.
+
+Windows (PowerShell):
 
 ```powershell
 go build -o bin/tg-checker.exe ./cmd/server
 .\bin\tg-checker.exe
 ```
 
-### Linux / macOS
+Linux и macOS:
 
 ```bash
 go build -o bin/tg-checker ./cmd/server
 ./bin/tg-checker
 ```
 
-Сервер слушает `0.0.0.0:8000`. Интерфейс откроется на `http://localhost:8000`.
+### 3. GitHub Codespaces
 
-Переменные окружения (необязательные):
+Нажмите кнопку **Open in GitHub Codespaces** вверху страницы. Контейнер сам соберёт `bin/tg-checker` по `.devcontainer/devcontainer.json` и пробросит порт `8000`. Останется выполнить:
+
+```bash
+./bin/tg-checker
+```
+
+> Не запускайте в Codespaces сканирование с высокой параллельностью в режиме `Direct`: это грозит баном IP и нарушением правил платформы. Интерфейс предупредит при `concurrency > 5` в режиме `Direct` или в среде Codespaces.
+
+## Переменные окружения
+
+Все настройки необязательны:
 
 | Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
@@ -38,40 +94,24 @@ go build -o bin/tg-checker ./cmd/server
 | `DATA_DIR` | `data` | Каталог базы SQLite (`history.db`) |
 | `EXPORT_DIR` | `exports` | Каталог экспортов (`available.txt`, `results.csv`, `results.json`) |
 
-## Запуск в GitHub Codespaces
-
-1. Откройте репозиторий в Codespaces. Контейнер сам соберёт бинарник `bin/tg-checker` по `.devcontainer/devcontainer.json`.
-2. Запустите сервер в терминале:
-
-```bash
-./bin/tg-checker
-```
-
-3. Порт `8000` пробросится автоматически с меткой `TG Username Checker` и откроется предпросмотр.
-
-> Не запускайте в Codespaces сканирование с высокой параллельностью в режиме `Direct`: это грозит баном IP и проблемами с правилами платформы. Интерфейс покажет предупреждение при `concurrency > 5` в режиме `Direct` или в среде Codespaces.
-
 ## Правила Fragment.com и оговорка о Telegram
 
-- Бесплатная регистрация 4-символьных юзернеймов в Telegram невозможна. Такие имена продаются только на аукционе Fragment.
-- Статус `AVAILABLE` означает, что имя свободно на Fragment, но часть имён бывает в скрытом резерве или на кулдауне. Всегда перепроверяйте финальную доступность в самом Telegram.
+- Бесплатная регистрация 4-символьных юзернеймов в Telegram невозможна. Такие имена доступны только через аукцион или покупку на Fragment.
+- Статус `AVAILABLE` значит, что имя свободно на Fragment, но часть имён бывает в скрытом резерве или на кулдауне. Всегда перепроверяйте доступность в самом Telegram.
 - Fragment может одновременно отдавать `Sold` и метку `BANNED`. Парсер сохраняет такой результат как `SOLD` с пометкой `Sold (BANNED on Fragment)`.
 
-## Режимы прокси и безопасность
+## Прокси и безопасность
 
 - `Direct` отправляет запросы напрямую на `fragment.com`. Держите параллельность низкой (`1–3`) и оставляйте jitter `300–800 мс`.
-- `Свой .txt` принимает текст или файл `.txt`. Парсер отклоняет локальные, loopback, unspecified, link-local, multicast адреса и числовые/hex/octal обходы IPv4 (`127.*`, `0.0.0.0`, `localhost`, `localhost.`, `::1`, `::`, `::ffff:127.0.0.1`, `0x7f000001`, `0177.0.0.1`, `2130706433`). Логин и пароль маскируются в UI, логах, API и экспортах (`scheme://***@host:port`).
+- `Свой .txt` принимает текст или файл `.txt`. Парсер отклоняет локальные, loopback, unspecified, link-local, multicast адреса и числовые/hex/octal обходы IPv4 (`127.*`, `0.0.0.0`, `localhost`, `localhost.`, `::1`, `::`, `::ffff:127.0.0.1`, `0x7f000001`, `0177.0.0.1`, `2130706433`). Логин и пароль маскируются в интерфейсе, логах, API и экспортах (`scheme://***@host:port`).
 - `GitHub списки` подтягивает публичные прокси из трёх источников и проверяет их на доступность Fragment.com.
-- Клиент работает со строгим TLS (`MinVersion: TLS 1.2`, проверка сертификатов включена), без cookies (`Jar: nil`) и не передаёт учётные данные прокси на `fragment.com`.
-- **Proxy Kill Switch.** В режимах `Свой .txt` и `GitHub списки` прямое подключение к `fragment.com` заблокировано на двух уровнях: сетевой `killSwitchDialer` обрывает любое соединение мимо заданного `host:port` прокси (при этом DNS резолвится удалённо через HTTP `CONNECT`, SOCKS4a или SOCKS5), а движок при опустошении пула или карантине всех прокси сразу останавливает скан и отказывает в `Rescan`, не задействуя основной IP. Состояние защиты показывает бейдж в разделе прокси.
-
-## Атрибуция
-
-Источник бесплатных прокси [Proxmint Free Proxy List](https://github.com/proxmint/free-proxy-list) распространяется под лицензией **CC BY 4.0**. Если распространяете или переиспользуете сборку с этим источником, сохраняйте указание авторства и ссылку на репозиторий и лицензию [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- HTTP-клиент работает со строгим TLS (`MinVersion: TLS 1.2`, проверка сертификатов включена), без cookies (`Jar: nil`) и не передаёт учётные данные прокси на `fragment.com`.
+- Proxy Kill Switch активен в режимах `Свой .txt` и `GitHub списки`. Состояние защиты показывает бейдж в разделе прокси.
+- Экспорт `results.csv` нейтрализует формулы Excel (`=`, `+`, `-`, `@`, `\t`, `\r`) во всех строковых полях, включая невалидные `@`-имена. Веб-интерфейс строит динамический DOM через `document.createElement` и `textContent` без `innerHTML`.
 
 ## Проверки и тесты
 
-Linux, macOS и Codespaces (нужен CGo и `gcc` для детектора гонок):
+Linux, macOS и Codespaces (требуется CGo и `gcc` для детектора гонок):
 
 ```bash
 go vet ./...
@@ -83,3 +123,11 @@ Windows без установленного `gcc`:
 ```powershell
 go vet ./...; go test -count=1 ./...
 ```
+
+## Атрибуция
+
+Список бесплатных прокси [Proxmint Free Proxy List](https://github.com/proxmint/free-proxy-list) распространяется под лицензией **CC BY 4.0**. При переиспользовании сборки с этим источником сохраняйте указание авторства и ссылку на репозиторий и лицензию [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Безопасность и отчёты об уязвимостях
+
+Не открывайте публичные issue для уязвимостей. Порядок приватного репорта описан в [SECURITY.md](SECURITY.md).
