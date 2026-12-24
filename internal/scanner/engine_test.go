@@ -84,9 +84,26 @@ func newMockTmeServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	if handler == nil {
 		handler = func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/s/") {
+				user := strings.TrimPrefix(r.URL.Path, "/s/")
+				http.Redirect(w, r, "/"+user, http.StatusFound)
+				return
+			}
 			user := strings.TrimPrefix(r.URL.Path, "/")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(tmeEmptyHTML(user)))
+		}
+	}
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newMockNFTServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	if handler == nil {
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}
 	srv := httptest.NewServer(handler)
@@ -125,6 +142,7 @@ func TestEngineRetry429NoDeadlock(t *testing.T) {
 	defer srv.Close()
 
 	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
 	baseGoroutines := runtime.NumGoroutine()
 	eng := NewEngine(Options{
 		Store:          store,
@@ -132,6 +150,7 @@ func TestEngineRetry429NoDeadlock(t *testing.T) {
 		ProxyMgr:       mgr,
 		BaseURL:        srv.URL,
 		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
 		RetryBaseDelay: 20 * time.Millisecond,
 		ExportInterval: 50 * time.Millisecond,
 	})
@@ -200,12 +219,14 @@ func TestEngineStopWhilePausedAndMidScan(t *testing.T) {
 	defer srv.Close()
 
 	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
 	eng := NewEngine(Options{
 		Store:          store,
 		Exporter:       exporter,
 		ProxyMgr:       mgr,
 		BaseURL:        srv.URL,
 		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
 		RetryBaseDelay: 5 * time.Second,
 	})
 
@@ -279,12 +300,14 @@ func TestEngineRescanUpdatesSQLiteStatsAndExports(t *testing.T) {
 	defer srv.Close()
 
 	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
 	eng := NewEngine(Options{
 		Store:      store,
 		Exporter:   exporter,
 		ProxyMgr:   mgr,
 		BaseURL:    srv.URL,
 		TmeBaseURL: tmeSrv.URL,
+		NFTBaseURL: nftSrv.URL,
 	})
 
 	if _, _, _, err := eng.Start(model.ScanConfig{
@@ -388,12 +411,14 @@ func TestEngineInvalidAndSkipChecked(t *testing.T) {
 	}
 
 	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
 	eng := NewEngine(Options{
 		Store:      store,
 		Exporter:   exporter,
 		ProxyMgr:   mgr,
 		BaseURL:    srv.URL,
 		TmeBaseURL: tmeSrv.URL,
+		NFTBaseURL: nftSrv.URL,
 	})
 
 	queued, skipped, invalid, err := eng.Start(model.ScanConfig{
@@ -449,6 +474,7 @@ func TestEngineProxyMaskingAndQuarantine(t *testing.T) {
 	defer srv.Close()
 
 	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
 	var logs []string
 	var logMu sync.Mutex
 	eng := NewEngine(Options{
@@ -457,6 +483,7 @@ func TestEngineProxyMaskingAndQuarantine(t *testing.T) {
 		ProxyMgr:       mgr,
 		BaseURL:        srv.URL,
 		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
 		RetryBaseDelay: 10 * time.Millisecond,
 		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
 			return &http.Client{Timeout: timeout}, nil
@@ -509,6 +536,7 @@ func TestEngineNoDirectFallbackWhenProxyPoolExhausted(t *testing.T) {
 	defer srv.Close()
 
 	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
 	// Case 1: custom mode with empty proxy pool must never dial direct.
 	mgr.SetMode(model.ProxyModeCustom)
 	eng := NewEngine(Options{
@@ -517,6 +545,7 @@ func TestEngineNoDirectFallbackWhenProxyPoolExhausted(t *testing.T) {
 		ProxyMgr:       mgr,
 		BaseURL:        srv.URL,
 		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
 		RetryBaseDelay: 5 * time.Millisecond,
 		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
 			return &http.Client{Timeout: timeout}, nil
@@ -646,6 +675,7 @@ func TestEngineKillSwitchWithRealHTTPProxy(t *testing.T) {
 	mgr.SetMode(model.ProxyModeCustom)
 
 	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
 	var logMu sync.Mutex
 	var logs []model.LogEntry
 	eng := NewEngine(Options{
@@ -654,6 +684,7 @@ func TestEngineKillSwitchWithRealHTTPProxy(t *testing.T) {
 		ProxyMgr:       mgr,
 		BaseURL:        targetSrv.URL,
 		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
 		RetryBaseDelay: 5 * time.Millisecond,
 		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
 			if p == nil {
@@ -770,8 +801,13 @@ func TestEngineSoftBlockRetryAndTmeCrossVerification(t *testing.T) {
 	}))
 	defer fragSrv.Close()
 
-	// t.me returns TAKEN for "ibiza" and EMPTY for "realfree1".
+	// t.me returns TAKEN for "ibiza", EMPTY for others, and 302 -> /{u} on /s/{u}.
 	tmeSrv := newMockTmeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/s/") {
+			user := strings.TrimPrefix(r.URL.Path, "/s/")
+			http.Redirect(w, r, "/"+user, http.StatusFound)
+			return
+		}
 		user := strings.TrimPrefix(r.URL.Path, "/")
 		w.WriteHeader(http.StatusOK)
 		if user == "ibiza" {
@@ -780,6 +816,7 @@ func TestEngineSoftBlockRetryAndTmeCrossVerification(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(tmeEmptyHTML(user)))
 	})
+	nftSrv := newMockNFTServer(t, nil)
 
 	var proxy1Calls atomic.Int32
 	eng := NewEngine(Options{
@@ -788,6 +825,7 @@ func TestEngineSoftBlockRetryAndTmeCrossVerification(t *testing.T) {
 		ProxyMgr:       mgr,
 		BaseURL:        fragSrv.URL,
 		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
 		RetryBaseDelay: 5 * time.Millisecond,
 		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
 			tag := "proxy2"
@@ -846,5 +884,280 @@ func TestEngineSoftBlockRetryAndTmeCrossVerification(t *testing.T) {
 	ps := mgr.Stats()
 	if ps.Quarantined != 1 {
 		t.Fatalf("expected 1 quarantined proxy after 2 soft-block shells, got %+v (proxy1Calls=%d)", ps, proxy1Calls.Load())
+	}
+}
+
+func TestEngineStage2FailClosedRetryAndQuarantine(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	parsed, _, _ := mgr.LoadCustom("http://203.0.113.20:8080\nhttp://203.0.113.21:8080", "http")
+	if parsed != 2 {
+		t.Fatalf("expected 2 proxies, got %d", parsed)
+	}
+	mgr.SetMode(model.ProxyModeCustom)
+
+	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := strings.TrimPrefix(r.URL.Path, "/username/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML(user)))
+	}))
+	defer fragSrv.Close()
+
+	// proxy1 fails Stage 2 t.me with 429; proxy2 returns a clean empty t.me profile.
+	tmeSrv := newMockTmeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/s/") {
+			user := strings.TrimPrefix(r.URL.Path, "/s/")
+			http.Redirect(w, r, "/"+user, http.StatusFound)
+			return
+		}
+		if r.Header.Get("X-Test-Proxy") == "proxy1" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		user := strings.TrimPrefix(r.URL.Path, "/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(tmeEmptyHTML(user)))
+	})
+	nftSrv := newMockNFTServer(t, nil)
+
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        fragSrv.URL,
+		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
+		RetryBaseDelay: 5 * time.Millisecond,
+		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+			tag := "proxy2"
+			if p != nil && p.Host == "203.0.113.20" {
+				tag = "proxy1"
+			}
+			return &http.Client{
+				Timeout: timeout,
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					clone := req.Clone(req.Context())
+					clone.Header.Set("X-Test-Proxy", tag)
+					return http.DefaultTransport.RoundTrip(clone)
+				}),
+			}, nil
+		},
+	})
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"stage2a", "stage2b", "stage2c"},
+		Concurrency: 1,
+		MaxRetries:  4,
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	st := eng.Stats()
+	if st.Available != 3 || st.Processed != 3 {
+		t.Fatalf("expected all 3 to retry onto healthy proxy2 and pass 4/4, got %+v", st)
+	}
+	if ps := mgr.Stats(); ps.Quarantined != 1 {
+		t.Fatalf("expected failing Stage 2 proxy1 quarantined, got %+v", ps)
+	}
+	// Captive-portal 200 HTML on t.me must fail closed as UNKNOWN, never AVAILABLE.
+	tmeCaptive := newMockTmeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html><body>WiFi Login</body></html>"))
+	})
+	eng.SetTmeBaseURL(tmeCaptive.URL)
+	capRes, err := eng.Rescan(context.Background(), "captive1", false)
+	if err != nil {
+		t.Fatalf("rescan captive1: %v", err)
+	}
+	if capRes.Status == model.StatusAvailable || capRes.Status != model.StatusUnknown {
+		t.Fatalf("expected captive portal Stage 2 to fail closed as UNKNOWN, got %+v", capRes)
+	}
+}
+
+func TestEngineStage3ChannelPreviewAndStage4NFT(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user := strings.TrimPrefix(r.URL.Path, "/username/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML(user)))
+	}))
+	defer fragSrv.Close()
+
+	tmeSrv := newMockTmeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/s/") {
+			user := strings.TrimPrefix(r.URL.Path, "/s/")
+			switch user {
+			case "chanuser1":
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`<div class="tgme_channel_info">public channel</div>`))
+				return
+			case "hijack1":
+				http.Redirect(w, r, "https://evil.example/login", http.StatusFound)
+				return
+			default:
+				http.Redirect(w, r, "/"+user, http.StatusFound)
+				return
+			}
+		}
+		user := strings.TrimPrefix(r.URL.Path, "/")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(tmeEmptyHTML(user)))
+	})
+
+	nftSrv := newMockNFTServer(t, func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/username/"), ".json")
+		switch name {
+		case "minted1":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"name":"@minted1","image":"https://nft.fragment.com/username/minted1.png"}`))
+		case "junknft1":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`<html>not json</html>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        fragSrv.URL,
+		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
+		RetryBaseDelay: 5 * time.Millisecond,
+	})
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"chanuser1", "hijack1", "minted1", "junknft1", "cleanfour1"},
+		Concurrency: 2,
+		MaxRetries:  0,
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	expect := map[string]model.Status{
+		"chanuser1":  model.StatusTaken,
+		"hijack1":    model.StatusError,
+		"minted1":    model.StatusSold,
+		"junknft1":   model.StatusUnknown,
+		"cleanfour1": model.StatusAvailable,
+	}
+	for user, want := range expect {
+		got, err := store.GetByUsername(context.Background(), user)
+		if err != nil || got == nil || got.Status != want {
+			t.Fatalf("user %s: want %s, got %+v (err=%v)", user, want, got, err)
+		}
+		if user == "cleanfour1" && !strings.Contains(got.Details, "Проверено 4 этапа") {
+			t.Fatalf("expected 4-stage details for cleanfour1, got %q", got.Details)
+		}
+	}
+
+	txt, err := os.ReadFile(filepath.Join(exporter.Dir(), "available.txt"))
+	if err != nil {
+		t.Fatalf("read available.txt: %v", err)
+	}
+	if string(txt) != "cleanfour1\n" {
+		t.Fatalf("expected only cleanfour1 in available.txt, got %q", string(txt))
+	}
+}
+
+func TestEngineStandaloneBannedNonRetryable(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	parsed, _, _ := mgr.LoadCustom("http://203.0.113.30:8080", "http")
+	if parsed != 1 {
+		t.Fatalf("expected 1 proxy, got %d", parsed)
+	}
+	mgr.SetMode(model.ProxyModeCustom)
+
+	var fragCalls atomic.Int32
+	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fragCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<div class="tm-section-header-status tm-status-banned">BANNED</div>`))
+	}))
+	defer fragSrv.Close()
+
+	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
+
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        fragSrv.URL,
+		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
+		RetryBaseDelay: 5 * time.Millisecond,
+		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+			return &http.Client{Timeout: timeout}, nil
+		},
+	})
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"bannedname1"},
+		Concurrency: 1,
+		MaxRetries:  3,
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	if fragCalls.Load() != 1 {
+		t.Fatalf("standalone BANNED must not retry; expected 1 call, got %d", fragCalls.Load())
+	}
+	res, err := store.GetByUsername(context.Background(), "bannedname1")
+	if err != nil || res == nil || res.Status != model.StatusBlocked {
+		t.Fatalf("expected BLOCKED for bannedname1, got %+v (err=%v)", res, err)
+	}
+	if ps := mgr.Stats(); ps.Quarantined != 0 {
+		t.Fatalf("standalone BANNED must not quarantine healthy proxy, got %+v", ps)
+	}
+}
+
+func TestEngineKillSwitchAcrossAllFourStages(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+
+	var fragHits, tmeHits, chanHits, nftHits atomic.Int32
+	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fragHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML("never1")))
+	}))
+	defer fragSrv.Close()
+	tmeSrv := newMockTmeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/s/") {
+			chanHits.Add(1)
+		} else {
+			tmeHits.Add(1)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	nftSrv := newMockNFTServer(t, func(w http.ResponseWriter, r *http.Request) {
+		nftHits.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	mgr.SetMode(model.ProxyModeCustom)
+	eng := NewEngine(Options{
+		Store:      store,
+		Exporter:   exporter,
+		ProxyMgr:   mgr,
+		BaseURL:    fragSrv.URL,
+		TmeBaseURL: tmeSrv.URL,
+		NFTBaseURL: nftSrv.URL,
+	})
+
+	res, err := eng.Rescan(context.Background(), "never1", false)
+	if err != nil || res.Status != model.StatusError || !strings.Contains(res.Details, "Kill Switch") {
+		t.Fatalf("expected Kill Switch error, got %+v (err=%v)", res, err)
+	}
+	if fragHits.Load()+tmeHits.Load()+chanHits.Load()+nftHits.Load() != 0 {
+		t.Fatalf("DIRECT LEAK: frag=%d tme=%d chan=%d nft=%d", fragHits.Load(), tmeHits.Load(), chanHits.Load(), nftHits.Load())
 	}
 }

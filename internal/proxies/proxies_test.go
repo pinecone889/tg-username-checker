@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -452,6 +453,172 @@ func TestHealthCheckConcurrentGuard(t *testing.T) {
 	}
 	if hits.Load() != 2 {
 		t.Fatalf("expected exactly 2 probe hits (no duplicate pool), got %d", hits.Load())
+	}
+}
+
+func TestHealthCheckTargetsDualTargetAndCaptivePortal(t *testing.T) {
+	type mockResp struct {
+		status int
+		body   string
+		delay  time.Duration
+	}
+
+	responsesByHost := map[string]map[string]mockResp{
+		// Both Fragment and t.me return valid 200 HTML -> alive, summed latency, single client reused.
+		"198.51.100.30": {
+			"https://fragment.com": {status: http.StatusOK, body: "<html><title>Fragment</title></html>", delay: 20 * time.Millisecond},
+			"https://t.me":         {status: http.StatusOK, body: "<html><title>Telegram</title></html>", delay: 25 * time.Millisecond},
+		},
+		// Fragment OK, t.me blocked (403) -> rejected.
+		"198.51.100.31": {
+			"https://fragment.com": {status: http.StatusOK, body: "<html>Fragment</html>"},
+			"https://t.me":         {status: http.StatusForbidden, body: "blocked"},
+		},
+		// Fragment OK, t.me returns captive-portal 200 without "telegram" -> rejected.
+		"198.51.100.32": {
+			"https://fragment.com": {status: http.StatusOK, body: "<html>Fragment</html>"},
+			"https://t.me":         {status: http.StatusOK, body: "<html>Wi-Fi Login Portal</html>"},
+		},
+		// Fragment returns captive-portal 200 without "fragment" -> rejected immediately without hitting t.me.
+		"198.51.100.33": {
+			"https://fragment.com": {status: http.StatusOK, body: "<html>ISP Block Page</html>"},
+			"https://t.me":         {status: http.StatusOK, body: "<html>Telegram</html>"},
+		},
+	}
+
+	var mu sync.Mutex
+	factoryCalls := map[string]int{}
+	probedURLs := map[string][]string{}
+
+	factory := func(proxy *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+		mu.Lock()
+		factoryCalls[proxy.Host]++
+		mu.Unlock()
+		host := proxy.Host
+		return &http.Client{
+			Timeout: timeout,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Header.Get("Accept-Language") != "en-US,en;q=0.9" {
+					return nil, errors.New("missing Accept-Language header")
+				}
+				u := req.URL.String()
+				mu.Lock()
+				probedURLs[host] = append(probedURLs[host], u)
+				mu.Unlock()
+				mr := responsesByHost[host][u]
+				if mr.delay > 0 {
+					time.Sleep(mr.delay)
+				}
+				return &http.Response{
+					StatusCode: mr.status,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(mr.body)),
+				}, nil
+			}),
+		}, nil
+	}
+
+	mgr := NewManager(factory)
+	mgr.SetMode(model.ProxyModeCustom)
+	mgr.LoadCustom(strings.Join([]string{
+		"198.51.100.30:8080",
+		"198.51.100.31:8080",
+		"198.51.100.32:8080",
+		"198.51.100.33:8080",
+	}, "\n"), "http")
+
+	// Empty targetURL in HealthCheck must delegate to DefaultHealthCheckURLs (fragment.com + t.me).
+	stats := mgr.HealthCheck(context.Background(), "", 10, 2*time.Second, nil)
+	if stats.Alive != 1 {
+		t.Fatalf("expected exactly 1 alive proxy, got %d (sample=%+v)", stats.Alive, stats.Sample)
+	}
+	if stats.Sample[0].Display != "http://198.51.100.30:8080" {
+		t.Fatalf("expected 198.51.100.30 alive, got %+v", stats.Sample[0])
+	}
+	if stats.Sample[0].LatencyMS < 30 {
+		t.Fatalf("expected summed dual-target latency >= 30ms, got %dms", stats.Sample[0].LatencyMS)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for host, calls := range factoryCalls {
+		if calls != 1 {
+			t.Errorf("expected single client reused for %s, got %d factory calls", host, calls)
+		}
+	}
+	if len(probedURLs["198.51.100.30"]) != 2 ||
+		probedURLs["198.51.100.30"][0] != "https://fragment.com" ||
+		probedURLs["198.51.100.30"][1] != "https://t.me" {
+		t.Errorf("unexpected probe order for passing proxy: %+v", probedURLs["198.51.100.30"])
+	}
+	if len(probedURLs["198.51.100.33"]) != 1 {
+		t.Errorf("expected immediate stop on failed fragment.com probe, got %+v", probedURLs["198.51.100.33"])
+	}
+}
+
+func TestIsExpectedTargetBody(t *testing.T) {
+	cases := []struct {
+		target string
+		body   string
+		want   bool
+	}{
+		{"https://fragment.com", "<html>Fragment Usernames</html>", true},
+		{"https://nft.fragment.com/test", "<html>fragment nft</html>", true},
+		{"https://fragment.com", "<html>captive portal login</html>", false},
+		{"https://t.me", "<html>Telegram Messenger</html>", true},
+		{"https://sub.t.me/s/test", "<html>telegram</html>", true},
+		{"https://t.me", "<html>ISP block page</html>", false},
+		{"https://evil-fragment.com", "<html>no keyword needed</html>", true},
+		{"http://127.0.0.1:8080/ok", "<html>ok</html>", true},
+	}
+	for _, tc := range cases {
+		if got := isExpectedTargetBody(tc.target, tc.body); got != tc.want {
+			t.Errorf("isExpectedTargetBody(%q, %q) = %v, want %v", tc.target, tc.body, got, tc.want)
+		}
+	}
+}
+
+func TestHealthCheckTargetsConcurrentGuard(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var hits atomic.Int32
+
+	factory := func(proxy *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+		return &http.Client{
+			Timeout: timeout,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if hits.Add(1) == 1 {
+					close(started)
+				}
+				<-release
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       http.NoBody,
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}, nil
+	}
+
+	mgr := NewManager(factory)
+	mgr.SetMode(model.ProxyModeCustom)
+	mgr.LoadCustom("198.51.100.40:8080\n198.51.100.41:8080", "http")
+
+	done := make(chan model.ProxyStats, 1)
+	go func() {
+		done <- mgr.HealthCheckTargets(context.Background(), []string{"http://127.0.0.1:1"}, 10, 2*time.Second, nil)
+	}()
+
+	<-started
+	overlap := mgr.HealthCheckTargets(context.Background(), []string{"http://127.0.0.1:1"}, 10, 2*time.Second, nil)
+	if !overlap.Checking || overlap.Checked > overlap.CheckTotal {
+		t.Fatalf("unexpected overlapping HealthCheckTargets stats: %+v", overlap)
+	}
+
+	close(release)
+	final := <-done
+	if final.Checking || final.Checked != 2 || final.CheckTotal != 2 || hits.Load() != 2 {
+		t.Fatalf("unexpected final HealthCheckTargets state: final=%+v hits=%d", final, hits.Load())
 	}
 }
 

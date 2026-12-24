@@ -79,14 +79,80 @@ func TestParseTmeResponse(t *testing.T) {
 			wantSub:    "@axequ",
 		},
 		{
-			name:       "empty template with generic description and icon",
+			name:       "verified badge only taken",
+			httpStatus: 200,
+			username:   "verif",
+			body:       `<i class="tgme_page_verified"></i>`,
+			wantStatus: "TAKEN",
+			wantSub:    "@verif",
+		},
+		{
+			name:       "tgme_page_additional taken",
+			httpStatus: 200,
+			username:   "addinfo",
+			body:       `<div class="tgme_page_additional">View in Telegram</div>`,
+			wantStatus: "TAKEN",
+			wantSub:    "View in Telegram",
+		},
+		{
+			name:       "tgme_page_context_link taken",
+			httpStatus: 200,
+			username:   "ctxlink",
+			body:       `<a class="tgme_page_context_link" href="/ctxlink">Preview channel</a>`,
+			wantStatus: "TAKEN",
+			wantSub:    "Preview channel",
+		},
+		{
+			name:       "non-generic og:title taken (reversed attr order)",
+			httpStatus: 200,
+			username:   "ogchan",
+			body:       `<meta property="og:site_name" content="Telegram"><meta content="OG Channel" property="og:title">`,
+			wantStatus: "TAKEN",
+			wantSub:    "OG Channel",
+		},
+		{
+			name:       "captive portal with og:title and og:image fails closed as UNKNOWN",
+			httpStatus: 200,
+			username:   "freeuser",
+			body:       `<meta property="og:title" content="Wi-Fi Login"><meta property="og:image" content="https://portal.local/logo.png"><h1>Sign in</h1>`,
+			wantStatus: "UNKNOWN",
+			wantSub:    "Sign in",
+		},
+		{
+			name:       "custom og:image taken",
+			httpStatus: 200,
+			username:   "ogimg",
+			body:       `<meta property="og:title" content="Telegram: Contact @ogimg"><meta property="og:image" content="https://cdn4.telegram-cdn.org/file/custom.jpg">`,
+			wantStatus: "TAKEN",
+			wantSub:    "@ogimg",
+		},
+		{
+			name:       "homepage trap t.me/ton fails closed as UNKNOWN",
+			httpStatus: 200,
+			username:   "ton",
+			body:       `<html><head><meta property="og:title" content="Telegram – a new era of messaging"><meta property="og:image" content="https://telegram.org/img/t_logo_2x.png"></head><body><main>Fast. Secure. Powerful.</main></body></html>`,
+			wantStatus: "UNKNOWN",
+			wantSub:    "общая страница Telegram",
+		},
+		{
+			name:       "empty template with icon and generic description",
 			httpStatus: 200,
 			username:   "zqxwvk94821m",
 			body: `<meta name="robots" content="noindex, nofollow">
+				<meta property="og:title" content="Telegram: Contact @zqxwvk94821m">
+				<meta property="og:image" content="https://telegram.org/img/t_logo_2x.png">
 				<div class="tgme_page_icon"><i class="tgme_icon_user"></i></div>
 				<div class="tgme_page_description">If you have <strong>Telegram</strong>, you can contact <a class="tgme_username_link">@zqxwvk94821m</a> right away.</div>`,
 			wantStatus: "EMPTY",
 			wantSub:    "профиль не найден",
+		},
+		{
+			name:       "captive portal 200 HTML fails closed as UNKNOWN",
+			httpStatus: 200,
+			username:   "zqxwvk94821m",
+			body:       `<html><body><h1>Wi-Fi Login Portal</h1><p>Please sign in</p></body></html>`,
+			wantStatus: "UNKNOWN",
+			wantSub:    "Wi-Fi Login",
 		},
 		{
 			name:       "title containing script tag stripped safely",
@@ -122,45 +188,110 @@ func TestParseTmeResponse(t *testing.T) {
 	}
 }
 
-func TestTwoStageFragmentAndTmeOverProxy_ZeroDirectHits(t *testing.T) {
-	var fragProxyHits, fragDirectHits atomic.Int64
-	var tmeProxyHits, tmeDirectHits atomic.Int64
+func TestParseTmeChannelResponse(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		location   string
+		body       string
+		baseURL    string
+		username   string
+		wantStatus string
+		wantSub    string
+	}{
+		{name: "200 public channel", status: 200, body: `<div class="tgme_channel_info"></div>`, baseURL: "https://t.me", username: "durov", wantStatus: "TAKEN", wantSub: "публичный канал"},
+		{name: "200 widget message", status: 200, body: `<div class="tgme_widget_message">hi</div>`, baseURL: "https://t.me", username: "newschan", wantStatus: "TAKEN"},
+		{name: "200 cloudflare", status: 200, body: `<title>Just a moment...</title>`, baseURL: "https://t.me", username: "durov", wantStatus: "BLOCKED"},
+		{name: "200 captive portal junk", status: 200, body: `<html><body>Wi-Fi Login</body></html>`, baseURL: "https://t.me", username: "free", wantStatus: "UNKNOWN"},
+		{name: "302 relative valid", status: 302, location: "/free", baseURL: "https://t.me", username: "free", wantStatus: "EMPTY", wantSub: "нет публичного канала"},
+		{name: "302 absolute valid with query", status: 302, location: "https://t.me/FREE?ref=1#top", baseURL: "https://t.me", username: "free", wantStatus: "EMPTY"},
+		{name: "302 scheme downgrade rejected", status: 302, location: "http://t.me/free", baseURL: "https://t.me", username: "free", wantStatus: "ERROR", wantSub: "подозрительный редирект"},
+		{name: "302 hijack foreign host", status: 302, location: "https://captive.example/free", baseURL: "https://t.me", username: "free", wantStatus: "ERROR", wantSub: "подозрительный редирект"},
+		{name: "302 hijack wrong path", status: 302, location: "/login", baseURL: "https://t.me", username: "free", wantStatus: "ERROR", wantSub: "подозрительный редирект"},
+		{name: "302 missing location", status: 302, location: "", baseURL: "https://t.me", username: "free", wantStatus: "ERROR"},
+		{name: "429 rate limited", status: 429, baseURL: "https://t.me", username: "free", wantStatus: "RATE_LIMITED"},
+		{name: "403 blocked", status: 403, baseURL: "https://t.me", username: "free", wantStatus: "BLOCKED"},
+		{name: "500 error", status: 500, baseURL: "https://t.me", username: "free", wantStatus: "ERROR"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, sum := ParseTmeChannelResponse(tc.status, tc.location, tc.body, tc.baseURL, tc.username)
+			if got != tc.wantStatus {
+				t.Fatalf("status = %q, want %q (summary=%q)", got, tc.wantStatus, sum)
+			}
+			if tc.wantSub != "" && !strings.Contains(sum, tc.wantSub) {
+				t.Fatalf("summary = %q, want substring %q", sum, tc.wantSub)
+			}
+		})
+	}
+}
+
+func TestCheckUsernameDeep_FourStagesFailClosedOverProxy(t *testing.T) {
+	var fragProxy, tmeProxy, chanProxy, nftProxy, directHits atomic.Int64
+
+	count := func(r *http.Request, proxyCtr *atomic.Int64) {
+		if r.Header.Get("X-Via-Mock-Proxy") == "yes" {
+			proxyCtr.Add(1)
+		} else {
+			directHits.Add(1)
+		}
+	}
 
 	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Via-Mock-Proxy") == "yes" {
-			fragProxyHits.Add(1)
-		} else {
-			fragDirectHits.Add(1)
-		}
+		count(r, &fragProxy)
 		switch r.URL.Path {
-		case "/username/ibiza", "/username/zqxwvk94821m", "/username/errcheck":
-			_, _ = w.Write([]byte(`<span class="tm-section-header-status tm-status-unavail">Unavailable</span>`))
 		case "/username/durov":
 			_, _ = w.Write([]byte(`<span class="tm-section-header-status tm-status-taken">Taken</span>`))
 		default:
-			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<span class="tm-section-header-status tm-status-unavail">Unavailable</span>`))
 		}
 	}))
 	defer fragSrv.Close()
 
 	tmeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Via-Mock-Proxy") == "yes" {
-			tmeProxyHits.Add(1)
-		} else {
-			tmeDirectHits.Add(1)
+		if strings.HasPrefix(r.URL.Path, "/s/") {
+			count(r, &chanProxy)
+			u := strings.TrimPrefix(r.URL.Path, "/s/")
+			switch u {
+			case "chanonly":
+				_, _ = w.Write([]byte(`<div class="tgme_channel_info">Public Channel</div>`))
+			case "hijack":
+				http.Redirect(w, r, "https://captive.example/login", http.StatusFound)
+			default:
+				http.Redirect(w, r, "/"+u, http.StatusFound)
+			}
+			return
 		}
+		count(r, &tmeProxy)
 		switch r.URL.Path {
 		case "/ibiza":
 			_, _ = w.Write([]byte(`<div class="tgme_page_title">Ibiza</div><div class="tgme_page_extra">2 members</div>`))
-		case "/zqxwvk94821m":
-			_, _ = w.Write([]byte(`<meta name="robots" content="noindex, nofollow"><div class="tgme_page_icon"><i class="tgme_icon_user"></i></div><div class="tgme_page_description">If you have Telegram, you can contact @zqxwvk94821m right away.</div>`))
-		case "/errcheck":
+		case "/tme429":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/tmeportal":
+			_, _ = w.Write([]byte(`<html><body>WiFi Login</body></html>`))
+		default:
+			u := strings.TrimPrefix(r.URL.Path, "/")
+			_, _ = w.Write([]byte(`<meta name="robots" content="noindex, nofollow"><div class="tgme_page_icon"><i class="tgme_icon_user"></i></div><div class="tgme_page_description">If you have Telegram, you can contact @` + u + ` right away.</div>`))
+		}
+	}))
+	defer tmeSrv.Close()
+
+	nftSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count(r, &nftProxy)
+		switch r.URL.Path {
+		case "/username/mintednft.json":
+			_, _ = w.Write([]byte(`{"name":"@mintednft","description":"Telegram username","image":"https://nft.fragment.com/username/mintednft.webp"}`))
+		case "/username/nftjunk.json":
+			_, _ = w.Write([]byte(`<html><body>bad gateway html</body></html>`))
+		case "/username/nft429.json":
 			w.WriteHeader(http.StatusTooManyRequests)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer tmeSrv.Close()
+	defer nftSrv.Close()
 
 	fwdClient := &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -198,34 +329,65 @@ func TestTwoStageFragmentAndTmeOverProxy_ZeroDirectHits(t *testing.T) {
 	}
 	defer client.CloseIdleConnections()
 
-	// 1. Fragment Unavailable + t.me TAKEN -> flips to TAKEN.
-	resIbiza := CheckUsernameWithTme(context.Background(), client, fragSrv.URL, tmeSrv.URL, "ibiza", false)
-	if resIbiza.Status != model.StatusTaken || !strings.Contains(resIbiza.Details, "Ibiza · 2 members") || !strings.Contains(resIbiza.Details, "Unavailable") {
-		t.Fatalf("ibiza unexpected result: %+v", resIbiza)
+	// Nil client must fail closed without dialing.
+	if nilRes := CheckUsernameDeep(context.Background(), nil, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "free", false); nilRes.Status != model.StatusError {
+		t.Fatalf("nil client -> %+v, want ERROR", nilRes)
 	}
 
-	// 2. Fragment Unavailable + t.me EMPTY -> AVAILABLE with rich Russian note.
-	resFree := CheckUsernameWithTme(context.Background(), client, fragSrv.URL, tmeSrv.URL, "zqxwvk94821m", false)
-	if resFree.Status != model.StatusAvailable || !strings.Contains(resFree.Details, "профиль не найден") || !strings.Contains(resFree.Details, "скрытый резерв") {
-		t.Fatalf("zqxwvk94821m unexpected result: %+v", resFree)
+	// 1. Fragment TAKEN stops at Stage 1.
+	if r := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "durov", false); r.Status != model.StatusTaken {
+		t.Fatalf("durov -> %+v", r)
+	}
+	// 2. Stage 2 TAKEN flips Unavailable -> TAKEN.
+	if r := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "ibiza", false); r.Status != model.StatusTaken || !strings.Contains(r.Details, "Ibiza · 2 members") {
+		t.Fatalf("ibiza -> %+v", r)
+	}
+	// 3. Stage 2 429 fails closed as RATE_LIMITED (NEVER AVAILABLE!).
+	if r := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "tme429", false); r.Status != model.StatusRateLimited || !strings.Contains(r.Details, "Stage 2") {
+		t.Fatalf("tme429 -> %+v", r)
+	}
+	// 4. Stage 2 captive portal fails closed as UNKNOWN.
+	if r := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "tmeportal", false); r.Status != model.StatusUnknown || !strings.Contains(r.Details, "Stage 2") {
+		t.Fatalf("tmeportal -> %+v", r)
+	}
+	// 5. Stage 3 public channel preview TAKEN.
+	if r := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "chanonly", false); r.Status != model.StatusTaken || !strings.Contains(r.Details, "t.me/s/") {
+		t.Fatalf("chanonly -> %+v", r)
+	}
+	// 6. Stage 3 redirect hijack fails closed as ERROR.
+	if r := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "hijack", false); r.Status != model.StatusError || !strings.Contains(r.Details, "Stage 3") {
+		t.Fatalf("hijack -> %+v", r)
+	}
+	// 7. Stage 4 minted TON NFT flips to SOLD.
+	if r := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "mintednft", false); r.Status != model.StatusSold || !strings.Contains(r.Details, "nft.fragment.com") {
+		t.Fatalf("mintednft -> %+v", r)
+	}
+	// 8. Stage 4 junk 200 HTML fails closed as UNKNOWN.
+	if r := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "nftjunk", false); r.Status != model.StatusUnknown || !strings.Contains(r.Details, "Stage 4") {
+		t.Fatalf("nftjunk -> %+v", r)
+	}
+	// 9. Stage 4 429 fails closed as RATE_LIMITED.
+	if r := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "nft429", false); r.Status != model.StatusRateLimited || !strings.Contains(r.Details, "Stage 4") {
+		t.Fatalf("nft429 -> %+v", r)
+	}
+	// 10. All 4 stages pass -> AVAILABLE with 4-stage Russian note + HTTPStatus preserved as 200.
+	rFree := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, "zqxwvk94821m", false)
+	if rFree.Status != model.StatusAvailable || rFree.HTTPStatus != 200 || !strings.Contains(rFree.Details, "Проверено 4 этапа") {
+		t.Fatalf("zqxwvk94821m -> %+v", rFree)
+	}
+	// 11. 3-stage CheckUsernameWithTme (NFT disabled) preserves fail-closed & 3-stage wording + 4-char note.
+	r3 := CheckUsernameWithTme(context.Background(), client, fragSrv.URL, tmeSrv.URL, "zqxw", true)
+	if r3.Status != model.StatusAvailable || !strings.Contains(r3.Details, "Проверено 3 этапа") || !strings.Contains(r3.Details, "Только аукцион/покупка на Fragment") {
+		t.Fatalf("3-stage zqxw -> %+v", r3)
+	}
+	if r3Err := CheckUsernameWithTme(context.Background(), client, fragSrv.URL, tmeSrv.URL, "tme429", false); r3Err.Status != model.StatusRateLimited {
+		t.Fatalf("3-stage tme429 must fail closed, got %+v", r3Err)
 	}
 
-	// 3. Fragment Unavailable + t.me 429 -> stays AVAILABLE with manual-check warning.
-	resErr := CheckUsernameWithTme(context.Background(), client, fragSrv.URL, tmeSrv.URL, "errcheck", true)
-	if resErr.Status != model.StatusAvailable || !strings.Contains(resErr.Details, "не удалось проверить") || !strings.Contains(resErr.Details, "Только аукцион/покупка на Fragment") {
-		t.Fatalf("errcheck unexpected result: %+v", resErr)
+	if directHits.Load() != 0 {
+		t.Fatalf("LEAK: directHits = %d, want 0", directHits.Load())
 	}
-
-	// 4. Fragment TAKEN -> skips Stage 2 t.me request entirely.
-	resDurov := CheckUsernameWithTme(context.Background(), client, fragSrv.URL, tmeSrv.URL, "durov", false)
-	if resDurov.Status != model.StatusTaken {
-		t.Fatalf("durov unexpected result: %+v", resDurov)
-	}
-
-	if fragProxyHits.Load() != 4 || tmeProxyHits.Load() != 3 {
-		t.Fatalf("expected fragProxyHits=4, tmeProxyHits=3; got frag=%d tme=%d", fragProxyHits.Load(), tmeProxyHits.Load())
-	}
-	if fragDirectHits.Load() != 0 || tmeDirectHits.Load() != 0 {
-		t.Fatalf("LEAK: fragDirectHits=%d tmeDirectHits=%d", fragDirectHits.Load(), tmeDirectHits.Load())
+	if fragProxy.Load() != 12 || tmeProxy.Load() != 11 || chanProxy.Load() != 7 || nftProxy.Load() != 4 {
+		t.Fatalf("unexpected proxied hit counts: frag=%d tme=%d chan=%d nft=%d", fragProxy.Load(), tmeProxy.Load(), chanProxy.Load(), nftProxy.Load())
 	}
 }

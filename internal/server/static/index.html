@@ -249,6 +249,21 @@
     margin-left: 6px;
     vertical-align: middle;
   }
+  .badge-verified {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    letter-spacing: 0.02em;
+    color: var(--green);
+    background: var(--green-soft);
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    margin-left: 6px;
+    vertical-align: middle;
+  }
 
   /* Status badges */
   .status-badge {
@@ -942,7 +957,7 @@
         <div class="brand-text">
           <h1>TG Username Checker</h1>
           <div class="brand-sub">
-            <span>Проверка через Fragment.com</span>
+            <span>4-этапная fail-closed проверка (Fragment → t.me → t.me/s/ → TON NFT) · строго через прокси и Kill Switch</span>
             <span id="versionBadge" class="pill-mono muted"></span>
           </div>
         </div>
@@ -1137,7 +1152,7 @@
 
           <div class="subpanel">
             <div class="subpanel-head">
-              <span class="subpanel-title">GitHub списки и проверка прокси</span>
+              <span class="subpanel-title">GitHub списки и проверка прокси (fragment.com + t.me)</span>
               <div class="btn-row" style="gap:6px;">
                 <label for="proxyCheckLimit" style="margin:0; font-size:11.5px;">Лимит:</label>
                 <input id="proxyCheckLimit" type="number" min="1" max="300" value="150" style="width:68px; padding:4px 7px; font-size:12px;">
@@ -1145,6 +1160,7 @@
                 <input id="proxyCheckTimeout" type="number" min="1000" max="30000" step="500" value="5000" style="width:76px; padding:4px 7px; font-size:12px;">
               </div>
             </div>
+            <div class="hint">Pre-flight проверяет оба хоста: <span class="mono">fragment.com</span> + <span class="mono">t.me</span> (отсеивает captive portal и частичные блокировки).</div>
 
             <div class="btn-row">
               <button type="button" id="btnFetchProxies" class="btn btn-sm btn-primary">Подтянуть с GitHub + проверить</button>
@@ -1248,7 +1264,7 @@
         <div class="banner banner-info" role="note">
           <span class="banner-icon">i</span>
           <div>
-            <strong>Важно:</strong> Свободен на Fragment — окончательную доступность проверь в самом Telegram (часть имён может быть в скрытом резерве или на кулдауне).
+            <strong>4-этапная fail-closed проверка:</strong> <span class="mono">Fragment → t.me → t.me/s/ → TON NFT</span> (все этапы строго через прокси + Kill Switch; при ошибке любого этапа имя не попадает в <span class="mono">AVAILABLE</span>). Скрытый резерв и кулдаун можно окончательно подтвердить только в самом Telegram.
           </div>
         </div>
 
@@ -1873,8 +1889,19 @@
     const detailsChildren = [];
     const baseDetails = r.details ? String(r.details) : '—';
     const baseDetailsLower = baseDetails.toLowerCase();
+    const isFourStageVerified = status === 'AVAILABLE' && baseDetailsLower.includes('4 этапа');
+
+    const statusCellChildren = [el('span', { className: 'status-badge st-' + status, text: status })];
+    if (isFourStageVerified) {
+      statusCellChildren.push(el('span', {
+        className: 'badge-verified',
+        title: 'Пройдены все 4 этапа проверки (Fragment → t.me → t.me/s/ → TON NFT)',
+        text: '4/4'
+      }));
+    }
+
     detailsChildren.push(el('span', { text: baseDetails }));
-    if (status === 'AVAILABLE' && !baseDetailsLower.includes('t.me:') && !baseDetailsLower.includes('проверьте в telegram')) {
+    if (status === 'AVAILABLE' && !baseDetailsLower.includes('проверяется в telegram') && !baseDetailsLower.includes('проверьте в telegram')) {
       detailsChildren.push(el('span', { className: 'cell-hint cell-hint-ok', text: FRAGMENT_HINT }));
     }
     if (r.is_four_char && !baseDetailsLower.includes('бесплатн')) {
@@ -1892,7 +1919,7 @@
 
     const tr = el('tr', { dataset: { username: userLower } }, [
       el('td', { className: 'cell-user' }, userCellChildren),
-      el('td', null, [el('span', { className: 'status-badge st-' + status, text: status })]),
+      el('td', { style: 'white-space:nowrap;' }, statusCellChildren),
       el('td', { className: 'cell-details' }, detailsChildren),
       el('td', { className: 'cell-mono muted', text: r.http_status ? String(r.http_status) : '—' }),
       el('td', { className: 'cell-mono muted', text: Number(r.latency_ms) > 0 ? r.latency_ms + ' мс' : '—' }),

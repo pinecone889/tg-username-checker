@@ -52,6 +52,7 @@ type Options struct {
 	ProxyMgr       *proxies.Manager
 	BaseURL        string
 	TmeBaseURL     string
+	NFTBaseURL     string
 	ClientFactory  proxies.ClientFactory
 	RequestTimeout time.Duration
 	RetryBaseDelay time.Duration
@@ -188,6 +189,7 @@ type Engine struct {
 	proxyMgr       *proxies.Manager
 	baseURL        string
 	tmeBaseURL     string
+	nftBaseURL     string
 	clientFactory  proxies.ClientFactory
 	requestTimeout time.Duration
 	retryBaseDelay time.Duration
@@ -222,6 +224,10 @@ func NewEngine(opts Options) *Engine {
 	if tmeBaseURL == "" {
 		tmeBaseURL = fragment.DefaultTmeBaseURL
 	}
+	nftBaseURL := strings.TrimRight(strings.TrimSpace(opts.NFTBaseURL), "/")
+	if nftBaseURL == "" {
+		nftBaseURL = fragment.DefaultNFTBaseURL
+	}
 	factory := opts.ClientFactory
 	if factory == nil {
 		factory = fragment.NewHTTPClient
@@ -245,6 +251,7 @@ func NewEngine(opts Options) *Engine {
 		proxyMgr:        opts.ProxyMgr,
 		baseURL:         baseURL,
 		tmeBaseURL:      tmeBaseURL,
+		nftBaseURL:      nftBaseURL,
 		clientFactory:   factory,
 		requestTimeout:  reqTimeout,
 		retryBaseDelay:  retryBase,
@@ -258,11 +265,19 @@ func NewEngine(opts Options) *Engine {
 	}
 }
 
-// SetTmeBaseURL overrides the t.me base URL used for Stage 2 cross-verification.
-// Passing an empty string disables Stage 2 t.me checks.
+// SetTmeBaseURL overrides the t.me base URL used for Stages 2-3 cross-verification.
+// Passing an empty string disables Stages 2-3 checks.
 func (e *Engine) SetTmeBaseURL(raw string) {
 	e.mu.Lock()
 	e.tmeBaseURL = strings.TrimRight(strings.TrimSpace(raw), "/")
+	e.mu.Unlock()
+}
+
+// SetNFTBaseURL overrides the nft.fragment.com base URL used for Stage 4 NFT checks.
+// Passing an empty string disables Stage 4 checks.
+func (e *Engine) SetNFTBaseURL(raw string) {
+	e.mu.Lock()
+	e.nftBaseURL = strings.TrimRight(strings.TrimSpace(raw), "/")
 	e.mu.Unlock()
 }
 
@@ -741,8 +756,9 @@ func (e *Engine) executeCheck(
 	} else {
 		e.mu.Lock()
 		tmeBase := e.tmeBaseURL
+		nftBase := e.nftBaseURL
 		e.mu.Unlock()
-		res = fragment.CheckUsernameWithTme(ctx, client, e.baseURL, tmeBase, username, isFourChar)
+		res = fragment.CheckUsernameDeep(ctx, client, e.baseURL, tmeBase, nftBase, username, isFourChar)
 		res.ProxyUsed = proxyDisp
 		retryable = isRetryableStatus(res)
 	}
@@ -999,7 +1015,7 @@ func isRetryableStatus(res model.CheckResult) bool {
 	case model.StatusRateLimited, model.StatusError:
 		return true
 	case model.StatusBlocked:
-		return !strings.Contains(strings.ToLower(res.Details), "banned on fragment")
+		return !fragment.IsFragmentBannedDetails(res.Details)
 	default:
 		return false
 	}

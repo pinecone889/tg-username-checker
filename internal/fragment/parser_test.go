@@ -209,3 +209,22 @@ func TestParseResponse_Live2026Patterns(t *testing.T) {
 		})
 	}
 }
+
+func TestIsFragmentBannedDetails(t *testing.T) {
+	cases := []struct {
+		details string
+		want    bool
+	}{
+		{"Заблокирован на Fragment (BANNED)", true},
+		{"Продан и заблокирован на Fragment (Sold / BANNED)", true},
+		{"BANNED on Fragment", true},
+		{"Занят в Telegram (Fragment: Taken)", false},
+		{"Продан на Fragment (Sold)", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := IsFragmentBannedDetails(tc.details); got != tc.want {
+			t.Fatalf("IsFragmentBannedDetails(%q) = %v, want %v", tc.details, got, tc.want)
+		}
+	}
+}

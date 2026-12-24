@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	defaultTargetURL         = "https://fragment.com"
 	defaultHealthCheckLimit  = 150
 	maxHealthCheckLimit      = 300
 	defaultHealthCheckTime   = 5 * time.Second
@@ -29,6 +28,12 @@ const (
 	maxSampleSize            = 30
 	defaultBrowserUserAgent  = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+
+// DefaultHealthCheckURLs lists the default dual-target health check URLs.
+var DefaultHealthCheckURLs = []string{
+	"https://fragment.com",
+	"https://t.me",
+}
 
 // DefaultGitHubURLs lists the canonical free proxy list sources.
 var DefaultGitHubURLs = []string{
@@ -186,9 +191,8 @@ func (m *Manager) FetchGitHub(ctx context.Context, urls []string) (fetched, reje
 	return len(entries), rejected, duplicates, nil
 }
 
-// HealthCheck probes up to limit proxies from the active pool against targetURL,
-// updates liveness and latency, sorts alive proxies fastest-first, and emits onProgress
-// callbacks without holding the manager mutex.
+// HealthCheck probes up to limit proxies from the active pool against targetURL
+// (or DefaultHealthCheckURLs when targetURL is empty).
 func (m *Manager) HealthCheck(
 	ctx context.Context,
 	targetURL string,
@@ -198,8 +202,23 @@ func (m *Manager) HealthCheck(
 ) model.ProxyStats {
 	targetURL = strings.TrimSpace(targetURL)
 	if targetURL == "" {
-		targetURL = defaultTargetURL
+		return m.HealthCheckTargets(ctx, DefaultHealthCheckURLs, limit, timeout, onProgress)
 	}
+	return m.HealthCheckTargets(ctx, []string{targetURL}, limit, timeout, onProgress)
+}
+
+// HealthCheckTargets probes up to limit proxies from the active pool sequentially
+// across all targetURLs using a single proxied HTTP client per proxy, updates
+// liveness and summed latency, sorts alive proxies fastest-first, and emits
+// onProgress callbacks without holding the manager mutex.
+func (m *Manager) HealthCheckTargets(
+	ctx context.Context,
+	targetURLs []string,
+	limit int,
+	timeout time.Duration,
+	onProgress func(model.ProxyStats),
+) model.ProxyStats {
+	targetsList := normalizeTargetURLs(targetURLs)
 	if limit <= 0 {
 		limit = defaultHealthCheckLimit
 	}
@@ -263,7 +282,7 @@ func (m *Manager) HealthCheck(
 					return
 				}
 
-				alive, latencyMS := probeProxy(ctx, factory, &entry, targetURL, timeout)
+				alive, latencyMS := probeProxyTargets(ctx, factory, &entry, targetsList, timeout)
 				key := EntryKey(&entry)
 
 				m.mu.Lock()
@@ -308,6 +327,20 @@ func (m *Manager) HealthCheck(
 	}
 
 	return finalStats
+}
+
+func normalizeTargetURLs(urls []string) []string {
+	out := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return DefaultHealthCheckURLs
+	}
+	return out
 }
 
 // Next selects the next eligible proxy from the active pool using round-robin
@@ -493,19 +526,40 @@ func entrySortRank(e model.ProxyEntry) int {
 	return 2
 }
 
-func probeProxy(
+func probeProxyTargets(
 	ctx context.Context,
 	factory ClientFactory,
 	entry *model.ProxyEntry,
-	targetURL string,
+	targetURLs []string,
 	timeout time.Duration,
-) (alive bool, latencyMS int64) {
+) (alive bool, totalLatencyMS int64) {
 	client, err := factory(entry, timeout)
 	if err != nil || client == nil {
 		return false, 0
 	}
 	defer client.CloseIdleConnections()
 
+	var totalLatency int64
+	for _, targetURL := range targetURLs {
+		if ctx.Err() != nil {
+			return false, totalLatency
+		}
+		ok, latency := probeSingleTarget(ctx, client, targetURL, timeout)
+		totalLatency += latency
+		if !ok {
+			return false, totalLatency
+		}
+	}
+
+	return true, totalLatency
+}
+
+func probeSingleTarget(
+	ctx context.Context,
+	client *http.Client,
+	targetURL string,
+	timeout time.Duration,
+) (ok bool, latencyMS int64) {
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -515,6 +569,7 @@ func probeProxy(
 	}
 	req.Header.Set("User-Agent", defaultBrowserUserAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 
 	start := time.Now()
 	resp, err := client.Do(req)
@@ -531,11 +586,32 @@ func probeProxy(
 	if resp.StatusCode != http.StatusOK {
 		return false, latency
 	}
-	if hasCloudflareMarker(string(bodyBytes)) {
+	body := string(bodyBytes)
+	if hasCloudflareMarker(body) {
+		return false, latency
+	}
+	if !isExpectedTargetBody(targetURL, body) {
 		return false, latency
 	}
 
 	return true, latency
+}
+
+func isExpectedTargetBody(targetURL, body string) bool {
+	u, err := url.Parse(targetURL)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	lower := strings.ToLower(body)
+	switch {
+	case host == "fragment.com" || strings.HasSuffix(host, ".fragment.com"):
+		return strings.Contains(lower, "fragment")
+	case host == "t.me" || strings.HasSuffix(host, ".t.me"):
+		return strings.Contains(lower, "telegram")
+	default:
+		return true
+	}
 }
 
 func fetchListBody(ctx context.Context, client *http.Client, listURL string) (string, error) {

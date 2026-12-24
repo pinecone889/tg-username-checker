@@ -210,11 +210,23 @@ func CheckUsername(ctx context.Context, client *http.Client, baseURL, username s
 	return res
 }
 
-// CheckUsernameWithTme performs a two-stage availability check using the exact
-// same *http.Client (proxy + TCP kill-switch + remote DNS + zero cookies):
-// Stage 1 checks fragment.com; Stage 2 cross-checks t.me ONLY when Fragment
-// reports StatusAvailable and tmeBaseURL is non-empty.
+// CheckUsernameWithTme runs the fail-closed check against Fragment, t.me, and
+// t.me/s/ (3-stage mode, NFT stage disabled) reusing the exact caller client.
 func CheckUsernameWithTme(ctx context.Context, client *http.Client, fragmentBaseURL, tmeBaseURL, username string, isFourChar bool) model.CheckResult {
+	return CheckUsernameDeep(ctx, client, fragmentBaseURL, tmeBaseURL, "", username, isFourChar)
+}
+
+// CheckUsernameDeep performs a strict fail-closed 4-stage availability check
+// using the exact caller *http.Client (proxy + TCP kill-switch + remote DNS +
+// zero cookies):
+//  1. fragment.com/username/{u}
+//  2. t.me/{u}
+//  3. t.me/s/{u} (no-redirect)
+//  4. nft.fragment.com/username/{u}.json
+//
+// Any network/rate-limit/block/unknown error in Stages 2-4 fails closed and
+// never leaves the result as StatusAvailable.
+func CheckUsernameDeep(ctx context.Context, client *http.Client, fragmentBaseURL, tmeBaseURL, nftBaseURL, username string, isFourChar bool) model.CheckResult {
 	if client == nil {
 		return model.CheckResult{
 			Username:   strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@")),
@@ -226,42 +238,138 @@ func CheckUsernameWithTme(ctx context.Context, client *http.Client, fragmentBase
 	}
 
 	res := CheckUsername(ctx, client, fragmentBaseURL, username, isFourChar)
-	if res.Status != model.StatusAvailable || tmeBaseURL == "" {
+	if res.Status != model.StatusAvailable {
+		return res
+	}
+	if tmeBaseURL == "" && nftBaseURL == "" {
 		return res
 	}
 
-	tmeStart := time.Now()
-	tmeStatus, summary, _, err := CheckTmeUsername(ctx, client, tmeBaseURL, res.Username)
-	res.LatencyMS += time.Since(tmeStart).Milliseconds()
-
-	if err != nil {
-		res.Details = fmt.Sprintf("Fragment: не выставлен • t.me: не удалось проверить (%s) — проверьте вручную в Telegram", sanitizeError(err))
-		if isFourChar {
-			res.Details += fourCharAuctionSuffix
+	// Stage 2: t.me/{username}
+	if tmeBaseURL != "" {
+		stageStart := time.Now()
+		tmeStatus, summary, httpCode, err := CheckTmeUsername(ctx, client, tmeBaseURL, res.Username)
+		res.LatencyMS += time.Since(stageStart).Milliseconds()
+		if err != nil {
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusError
+			res.Details = fmt.Sprintf("Stage 2 (t.me): %s", sanitizeError(err))
+			return res
 		}
-		return res
+		switch tmeStatus {
+		case "TAKEN":
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusTaken
+			res.Details = fmt.Sprintf("Занят в Telegram (t.me: %s), на Fragment помечен Unavailable", summary)
+			return res
+		case "EMPTY":
+			// continue to Stage 3
+		default:
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status, res.Details = failClosedStage(2, "t.me", tmeStatus, summary)
+			return res
+		}
+
+		// Stage 3: t.me/s/{username} (no-redirect)
+		stageStart = time.Now()
+		chanStatus, chanSummary, httpCode, err := CheckTmeChannelPreview(ctx, client, tmeBaseURL, res.Username)
+		res.LatencyMS += time.Since(stageStart).Milliseconds()
+		if err != nil {
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusError
+			res.Details = fmt.Sprintf("Stage 3 (t.me/s/): %s", sanitizeError(err))
+			return res
+		}
+		switch chanStatus {
+		case "TAKEN":
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusTaken
+			res.Details = "Занят в Telegram (публичный канал t.me/s/)"
+			return res
+		case "EMPTY":
+			// continue to Stage 4
+		default:
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status, res.Details = failClosedStage(3, "t.me/s/", chanStatus, chanSummary)
+			return res
+		}
 	}
 
-	switch tmeStatus {
-	case "TAKEN":
-		res.Status = model.StatusTaken
-		res.Details = fmt.Sprintf("Занят в Telegram (t.me: %s), на Fragment помечен Unavailable", summary)
-	case "EMPTY":
-		res.Details = "Fragment: не выставлен • t.me: профиль не найден — вероятно свободен (проверьте в Telegram на скрытый резерв/бан/кулдаун)"
-		if isFourChar {
-			res.Details += fourCharAuctionSuffix
+	// Stage 4: nft.fragment.com/username/{username}.json
+	if nftBaseURL != "" {
+		stageStart := time.Now()
+		nftStatus, nftSummary, httpCode, err := CheckFragmentNFT(ctx, client, nftBaseURL, res.Username)
+		res.LatencyMS += time.Since(stageStart).Milliseconds()
+		if err != nil {
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusError
+			res.Details = fmt.Sprintf("Stage 4 (nft.fragment.com): %s", sanitizeError(err))
+			return res
 		}
-	default:
-		reason := summary
-		if reason == "" {
-			reason = tmeStatus
+		switch nftStatus {
+		case "MINTED":
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusSold
+			res.Details = "Коллекционный TON NFT на Fragment (подтверждено nft.fragment.com)"
+			return res
+		case "ABSENT":
+			if tmeBaseURL != "" {
+				res.Details = "Проверено 4 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • TON NFT: не выпущен) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+			} else {
+				res.Details = "Fragment: не выставлен • TON NFT: не выпущен — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+			}
+			if isFourChar {
+				res.Details += fourCharAuctionSuffix
+			}
+			return res
+		default:
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status, res.Details = failClosedStage(4, "nft.fragment.com", nftStatus, nftSummary)
+			return res
 		}
-		res.Details = fmt.Sprintf("Fragment: не выставлен • t.me: не удалось проверить (%s) — проверьте вручную в Telegram", reason)
-		if isFourChar {
-			res.Details += fourCharAuctionSuffix
-		}
+	}
+
+	res.Details = "Проверено 3 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+	if isFourChar {
+		res.Details += fourCharAuctionSuffix
 	}
 	return res
+}
+
+func failClosedStage(stageNum int, stageName, stageStatus, summary string) (model.Status, string) {
+	reason := summary
+	if reason == "" {
+		reason = stageStatus
+	}
+	details := fmt.Sprintf("Stage %d (%s): %s", stageNum, stageName, reason)
+	switch stageStatus {
+	case "RATE_LIMITED":
+		return model.StatusRateLimited, details
+	case "BLOCKED":
+		return model.StatusBlocked, details
+	case "ERROR":
+		return model.StatusError, details
+	default:
+		return model.StatusUnknown, details
+	}
 }
 
 // CheckProxyReachable verifies that client can fetch targetURL with HTTP 200

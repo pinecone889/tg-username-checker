@@ -52,6 +52,8 @@ func main() {
 		Exporter:      exporter,
 		ProxyMgr:      proxyMgr,
 		BaseURL:       fragment.DefaultBaseURL,
+		TmeBaseURL:    fragment.DefaultTmeBaseURL,
+		NFTBaseURL:    fragment.DefaultNFTBaseURL,
 		ClientFactory: fragment.NewHTTPClient,
 		Callbacks: scanner.Callbacks{
 			OnResult: func(res model.CheckResult) {

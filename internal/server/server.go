@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pinecone889/tg-username-checker/internal/fragment"
 	"github.com/pinecone889/tg-username-checker/internal/generator"
 	"github.com/pinecone889/tg-username-checker/internal/model"
 	"github.com/pinecone889/tg-username-checker/internal/proxies"
@@ -25,7 +24,7 @@ import (
 var embeddedIndexHTML []byte
 
 const (
-	appVersion          = "1.1.0"
+	appVersion          = "1.2.0"
 	maxRequestBodyBytes = 10 << 20 // 10 MiB
 	maxMultipartMemory  = 4 << 20  // 4 MiB
 	defaultResultsLimit = 500
@@ -35,27 +34,28 @@ const (
 
 // Options configures the HTTP server.
 type Options struct {
-	Store         *storage.Store
-	Exporter      *storage.Exporter
-	ProxyMgr      *proxies.Manager
-	Engine        *scanner.Engine
-	Hub           *SSEHub
-	ProxyCheckURL string
-	GitHubURLs    []string
-	Codespaces    *bool
+	Store          *storage.Store
+	Exporter       *storage.Exporter
+	ProxyMgr       *proxies.Manager
+	Engine         *scanner.Engine
+	Hub            *SSEHub
+	ProxyCheckURL  string
+	ProxyCheckURLs []string
+	GitHubURLs     []string
+	Codespaces     *bool
 }
 
 // Server exposes the embedded SPA, REST API, and SSE event stream.
 type Server struct {
-	store         *storage.Store
-	exporter      *storage.Exporter
-	proxyMgr      *proxies.Manager
-	engine        *scanner.Engine
-	hub           *SSEHub
-	proxyCheckURL string
-	githubURLs    []string
-	codespaces    bool
-	mux           *http.ServeMux
+	store          *storage.Store
+	exporter       *storage.Exporter
+	proxyMgr       *proxies.Manager
+	engine         *scanner.Engine
+	hub            *SSEHub
+	proxyCheckURLs []string
+	githubURLs     []string
+	codespaces     bool
+	mux            *http.ServeMux
 }
 
 // New constructs a Server with all routes registered.
@@ -64,9 +64,18 @@ func New(opts Options) *Server {
 	if hub == nil {
 		hub = NewSSEHub()
 	}
-	checkURL := strings.TrimSpace(opts.ProxyCheckURL)
-	if checkURL == "" {
-		checkURL = fragment.DefaultBaseURL
+	var checkURLs []string
+	for _, raw := range opts.ProxyCheckURLs {
+		if u := strings.TrimSpace(raw); u != "" {
+			checkURLs = append(checkURLs, u)
+		}
+	}
+	if len(checkURLs) == 0 {
+		if u := strings.TrimSpace(opts.ProxyCheckURL); u != "" {
+			checkURLs = []string{u}
+		} else {
+			checkURLs = append([]string(nil), proxies.DefaultHealthCheckURLs...)
+		}
 	}
 	cs := detectCodespaces()
 	if opts.Codespaces != nil {
@@ -74,15 +83,15 @@ func New(opts Options) *Server {
 	}
 
 	s := &Server{
-		store:         opts.Store,
-		exporter:      opts.Exporter,
-		proxyMgr:      opts.ProxyMgr,
-		engine:        opts.Engine,
-		hub:           hub,
-		proxyCheckURL: checkURL,
-		githubURLs:    opts.GitHubURLs,
-		codespaces:    cs,
-		mux:           http.NewServeMux(),
+		store:          opts.Store,
+		exporter:       opts.Exporter,
+		proxyMgr:       opts.ProxyMgr,
+		engine:         opts.Engine,
+		hub:            hub,
+		proxyCheckURLs: checkURLs,
+		githubURLs:     opts.GitHubURLs,
+		codespaces:     cs,
+		mux:            http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s
@@ -602,7 +611,7 @@ func (s *Server) handleProxiesFetch(w http.ResponseWriter, r *http.Request) {
 
 	var stats model.ProxyStats
 	if healthCheck {
-		stats = s.proxyMgr.HealthCheck(r.Context(), s.proxyCheckURL, req.Limit, timeout, func(ps model.ProxyStats) {
+		stats = s.proxyMgr.HealthCheckTargets(r.Context(), s.proxyCheckURLs, req.Limit, timeout, func(ps model.ProxyStats) {
 			s.hub.Broadcast("proxy_stats", ps)
 		})
 	} else {
@@ -637,7 +646,7 @@ func (s *Server) handleProxiesCheck(w http.ResponseWriter, r *http.Request) {
 
 	timeout := clampHealthCheckTimeout(req.TimeoutMS)
 
-	stats := s.proxyMgr.HealthCheck(r.Context(), s.proxyCheckURL, req.Limit, timeout, func(ps model.ProxyStats) {
+	stats := s.proxyMgr.HealthCheckTargets(r.Context(), s.proxyCheckURLs, req.Limit, timeout, func(ps model.ProxyStats) {
 		s.hub.Broadcast("proxy_stats", ps)
 	})
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -26,11 +26,21 @@ func setupTestServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 	t.Cleanup(fragSrv.Close)
 
 	tmeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/s/") {
+			user := strings.TrimPrefix(r.URL.Path, "/s/")
+			http.Redirect(w, r, "/"+user, http.StatusFound)
+			return
+		}
 		user := strings.TrimPrefix(r.URL.Path, "/")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`<meta name="robots" content="noindex, nofollow"><i class="tgme_icon_user"></i>If you have Telegram, you can contact @` + user))
 	}))
 	t.Cleanup(tmeSrv.Close)
+
+	nftSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(nftSrv.Close)
 
 	dir := t.TempDir()
 	store, err := storage.Open(filepath.Join(dir, "history.db"))
@@ -56,6 +66,7 @@ func setupTestServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, 
 		ProxyMgr:       proxyMgr,
 		BaseURL:        fragSrv.URL,
 		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
 		RetryBaseDelay: 10 * time.Millisecond,
 		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
 			return &http.Client{Timeout: timeout}, nil
@@ -121,7 +132,7 @@ func TestHealthIndexAndErrors(t *testing.T) {
 	var health map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || health["status"] != "ok" || health["state"] != "idle" || health["version"] != "1.1.0" {
+	if resp.StatusCode != http.StatusOK || health["status"] != "ok" || health["state"] != "idle" || health["version"] != "1.2.0" {
 		t.Fatalf("unexpected health: status=%d body=%+v", resp.StatusCode, health)
 	}
 
@@ -512,5 +523,54 @@ func TestResultsClearEndpointAndConflictDuringScan(t *testing.T) {
 	}
 	if !sawCleared {
 		t.Fatalf("expected SSE event: cleared broadcast")
+	}
+}
+
+func TestProxiesCheckDualTargetURLs(t *testing.T) {
+	var hits1, hits2 int
+	t1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits1++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("fragment ok"))
+	}))
+	defer t1.Close()
+	t2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits2++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("telegram ok"))
+	}))
+	defer t2.Close()
+
+	mgr := proxies.NewManager(func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+		return &http.Client{Timeout: timeout}, nil
+	})
+	parsed, _, _ := mgr.LoadCustom("http://203.0.113.44:8080", "http")
+	if parsed != 1 {
+		t.Fatalf("expected 1 proxy, got %d", parsed)
+	}
+	mgr.SetMode(model.ProxyModeCustom)
+
+	srv := New(Options{
+		ProxyMgr:       mgr,
+		ProxyCheckURLs: []string{t1.URL, t2.URL},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/api/proxies/check", "application/json", strings.NewReader(`{"limit":10,"timeout_ms":2000}`))
+	if err != nil {
+		t.Fatalf("POST /api/proxies/check: %v", err)
+	}
+	var out struct {
+		ProxyStats model.ProxyStats `json:"proxy_stats"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || out.ProxyStats.Alive != 1 {
+		t.Fatalf("expected 1 alive proxy, got status=%d stats=%+v", resp.StatusCode, out.ProxyStats)
+	}
+	if hits1 != 1 || hits2 != 1 {
+		t.Fatalf("expected both dual targets probed once, got hits1=%d hits2=%d", hits1, hits2)
 	}
 }

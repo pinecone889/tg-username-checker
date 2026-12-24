@@ -254,3 +254,12 @@ func compactSnippet(s string, maxChars int) string {
 	}
 	return strings.TrimSpace(string(runes[:maxChars])) + "..."
 }
+
+// IsFragmentBannedDetails reports whether a CheckResult details string
+// indicates the username is explicitly banned on Fragment.
+func IsFragmentBannedDetails(details string) bool {
+	lower := strings.ToLower(details)
+	return strings.Contains(lower, "(banned)") ||
+		strings.Contains(lower, "banned on fragment") ||
+		strings.Contains(lower, "sold / banned")
+}
