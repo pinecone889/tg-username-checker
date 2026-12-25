@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pinecone889/tg-username-checker/internal/model"
+	"github.com/txsqlgit/tg-username-checker/internal/model"
 )
 
 func TestParseListMixedFormatsAndComments(t *testing.T) {

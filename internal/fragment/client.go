@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/net/proxy"
 
-	"github.com/pinecone889/tg-username-checker/internal/model"
+	"github.com/txsqlgit/tg-username-checker/internal/model"
 )
 
 // DefaultBaseURL is the live Fragment.com origin.

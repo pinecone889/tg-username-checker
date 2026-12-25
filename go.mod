@@ -1,4 +1,4 @@
-module github.com/pinecone889/tg-username-checker
+module github.com/txsqlgit/tg-username-checker
 
 go 1.26.0
 

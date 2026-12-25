@@ -14,12 +14,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/pinecone889/tg-username-checker/internal/fragment"
-	"github.com/pinecone889/tg-username-checker/internal/model"
-	"github.com/pinecone889/tg-username-checker/internal/proxies"
-	"github.com/pinecone889/tg-username-checker/internal/scanner"
-	"github.com/pinecone889/tg-username-checker/internal/server"
-	"github.com/pinecone889/tg-username-checker/internal/storage"
+	"github.com/txsqlgit/tg-username-checker/internal/fragment"
+	"github.com/txsqlgit/tg-username-checker/internal/model"
+	"github.com/txsqlgit/tg-username-checker/internal/proxies"
+	"github.com/txsqlgit/tg-username-checker/internal/scanner"
+	"github.com/txsqlgit/tg-username-checker/internal/server"
+	"github.com/txsqlgit/tg-username-checker/internal/storage"
 )
 
 func main() {

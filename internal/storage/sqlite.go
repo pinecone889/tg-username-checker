@@ -11,7 +11,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/pinecone889/tg-username-checker/internal/model"
+	"github.com/txsqlgit/tg-username-checker/internal/model"
 )
 
 const filterChunkSize = 500

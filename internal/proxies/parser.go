@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/pinecone889/tg-username-checker/internal/model"
+	"github.com/txsqlgit/tg-username-checker/internal/model"
 )
 
 // NormalizeDefaultScheme normalizes the default proxy scheme to "http" or "socks5".

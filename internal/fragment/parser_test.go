@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pinecone889/tg-username-checker/internal/model"
+	"github.com/txsqlgit/tg-username-checker/internal/model"
 )
 
 func TestParseResponse_HTTPAndCloudflarePreChecks(t *testing.T) {

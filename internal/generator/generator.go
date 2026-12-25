@@ -4,8 +4,8 @@ import (
 	"math/rand/v2"
 	"strings"
 
-	"github.com/pinecone889/tg-username-checker/internal/model"
-	"github.com/pinecone889/tg-username-checker/internal/validator"
+	"github.com/txsqlgit/tg-username-checker/internal/model"
+	"github.com/txsqlgit/tg-username-checker/internal/validator"
 )
 
 const (

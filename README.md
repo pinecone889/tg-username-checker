@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pinecone889/tg-username-checker/actions/workflows/ci.yml"><img src="https://github.com/pinecone889/tg-username-checker/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/pinecone889/tg-username-checker/releases/latest"><img src="https://img.shields.io/github/v/release/pinecone889/tg-username-checker?color=10b981" alt="Release"></a>
+  <a href="https://github.com/txsqlgit/tg-username-checker/actions/workflows/ci.yml"><img src="https://github.com/txsqlgit/tg-username-checker/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/txsqlgit/tg-username-checker/releases/latest"><img src="https://img.shields.io/github/v/release/txsqlgit/tg-username-checker?color=10b981" alt="Release"></a>
   <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.26+">
   <img src="https://img.shields.io/badge/SQLite-Pure--Go%20WAL-003B57?logo=sqlite&logoColor=white" alt="SQLite Pure-Go WAL">
   <img src="https://img.shields.io/badge/Web%20UI-Zero%20Node.js%20%2F%20SSE-38bdf8" alt="Zero Node.js Web UI">
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://codespaces.new/pinecone889/tg-username-checker"><img src="https://github.com/codespaces/badge.svg" alt="Open in GitHub Codespaces"></a>
+  <a href="https://codespaces.new/txsqlgit/tg-username-checker"><img src="https://github.com/codespaces/badge.svg" alt="Open in GitHub Codespaces"></a>
 </p>
 
 ---
@@ -40,7 +40,7 @@
 
 ### 1. Готовый бинарник (без установки Go)
 
-Скачайте сборку под свою ОС из раздела [Releases](https://github.com/pinecone889/tg-username-checker/releases/latest):
+Скачайте сборку под свою ОС из раздела [Releases](https://github.com/txsqlgit/tg-username-checker/releases/latest):
 
 - Windows: `tg-username-checker-windows-amd64.exe`
 - Linux: `tg-username-checker-linux-amd64`
