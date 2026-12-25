@@ -54,6 +54,7 @@ func main() {
 		BaseURL:       fragment.DefaultBaseURL,
 		TmeBaseURL:    fragment.DefaultTmeBaseURL,
 		NFTBaseURL:    fragment.DefaultNFTBaseURL,
+		PeerBaseURL:   fragment.DefaultBaseURL,
 		ClientFactory: fragment.NewHTTPClient,
 		Callbacks: scanner.Callbacks{
 			OnResult: func(res model.CheckResult) {

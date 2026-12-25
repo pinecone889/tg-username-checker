@@ -233,6 +233,29 @@ func CheckUsernameWithTme(ctx context.Context, client *http.Client, fragmentBase
 // Any network/rate-limit/block/unknown error in Stages 2-4 fails closed and
 // never leaves the result as StatusAvailable.
 func CheckUsernameDeep(ctx context.Context, client *http.Client, fragmentBaseURL, tmeBaseURL, nftBaseURL, username string, isFourChar bool) model.CheckResult {
+	return CheckUsernameDeepWithPeer(ctx, client, nil, fragmentBaseURL, tmeBaseURL, nftBaseURL, "", username, isFourChar)
+}
+
+// CheckUsernameDeepWithPeer performs a strict fail-closed up to 5-stage
+// availability check using the exact caller *http.Client:
+//  1. fragment.com/username/{u}
+//  2. t.me/{u}
+//  3. t.me/s/{u} (no-redirect)
+//  4. nft.fragment.com/username/{u}.json
+//  5. fragment.com/api?hash=... searchStarsRecipient (anonymous stel_ssid CSRF only, no-redirect)
+//
+// When peerSess is nil and peerBaseURL is set, an ephemeral PeerSession is used.
+func CheckUsernameDeepWithPeer(
+	ctx context.Context,
+	client *http.Client,
+	peerSess *PeerSession,
+	fragmentBaseURL string,
+	tmeBaseURL string,
+	nftBaseURL string,
+	peerBaseURL string,
+	username string,
+	isFourChar bool,
+) model.CheckResult {
 	if client == nil {
 		return model.CheckResult{
 			Username:   strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@")),
@@ -247,8 +270,10 @@ func CheckUsernameDeep(ctx context.Context, client *http.Client, fragmentBaseURL
 	if res.Status != model.StatusAvailable {
 		return res
 	}
-	if tmeBaseURL == "" && nftBaseURL == "" {
-		return finalizeAvailable(res, "", isFourChar)
+	hasComingSoon := strings.Contains(res.Details, comingSoonSuffix)
+
+	if tmeBaseURL == "" && nftBaseURL == "" && peerBaseURL == "" {
+		return finalizeAvailable(res, "", isFourChar, hasComingSoon)
 	}
 
 	// Stage 2: t.me/{username}
@@ -335,11 +360,7 @@ func CheckUsernameDeep(ctx context.Context, client *http.Client, fragmentBaseURL
 			res.Details = "Коллекционный TON NFT на Fragment (подтверждено nft.fragment.com)"
 			return res
 		case "ABSENT":
-			details := "Fragment: не выставлен • TON NFT: не выпущен — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
-			if tmeBaseURL != "" {
-				details = "Проверено 4 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • TON NFT: не выпущен) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
-			}
-			return finalizeAvailable(res, details, isFourChar)
+			// continue to Stage 5 or finalize
 		default:
 			if httpCode != 0 {
 				res.HTTPStatus = httpCode
@@ -349,14 +370,63 @@ func CheckUsernameDeep(ctx context.Context, client *http.Client, fragmentBaseURL
 		}
 	}
 
-	return finalizeAvailable(
-		res,
-		"Проверено 3 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)",
-		isFourChar,
-	)
+	// Stage 5: fragment.com/api?hash=... searchStarsRecipient (anonymous CSRF only)
+	if peerBaseURL != "" {
+		stageStart := time.Now()
+		peerStatus, peerSummary, httpCode, err := CheckFragmentPeer(ctx, client, peerSess, peerBaseURL, res.Username)
+		res.LatencyMS += time.Since(stageStart).Milliseconds()
+		if err != nil {
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusError
+			res.Details = fmt.Sprintf("Stage 5 (Fragment Peer API): %s", sanitizeError(err))
+			return res
+		}
+		switch peerStatus {
+		case "TAKEN":
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusTaken
+			res.Details = fmt.Sprintf("Занят в Telegram (Fragment Peer API: %s), на Fragment помечен Unavailable", peerSummary)
+			return res
+		case "EMPTY":
+			// proceed to finalizeAvailable
+		default:
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status, res.Details = failClosedStage(5, "Fragment Peer API", peerStatus, peerSummary)
+			return res
+		}
+	}
+
+	return finalizeAvailable(res, buildAvailableDetails(tmeBaseURL != "", nftBaseURL != "", peerBaseURL != ""), isFourChar, hasComingSoon)
 }
 
-func finalizeAvailable(res model.CheckResult, details string, isFourChar bool) model.CheckResult {
+func buildAvailableDetails(hasTme, hasNFT, hasPeer bool) string {
+	switch {
+	case hasTme && hasNFT && hasPeer:
+		return "Проверено 5 этапов (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • TON NFT: не выпущен • Peer API: нет профиля) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+	case hasTme && hasNFT:
+		return "Проверено 4 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • TON NFT: не выпущен) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+	case hasTme && hasPeer:
+		return "Проверено 4 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • Peer API: нет профиля) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+	case hasTme:
+		return "Проверено 3 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+	case hasNFT && hasPeer:
+		return "Fragment: не выставлен • TON NFT: не выпущен • Peer API: нет профиля — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+	case hasNFT:
+		return "Fragment: не выставлен • TON NFT: не выпущен — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+	case hasPeer:
+		return "Fragment: не выставлен • Peer API: нет профиля — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+	default:
+		return ""
+	}
+}
+
+func finalizeAvailable(res model.CheckResult, details string, isFourChar bool, hasComingSoon bool) model.CheckResult {
 	if IsReservedTelegramUsername(res.Username) {
 		res.Status = model.StatusBlocked
 		res.Details = reservedTelegramDetails
@@ -365,8 +435,14 @@ func finalizeAvailable(res model.CheckResult, details string, isFourChar bool) m
 	if details != "" {
 		res.Details = details
 	}
+	if hasComingSoon && !strings.Contains(res.Details, comingSoonSuffix) {
+		res.Details += comingSoonSuffix
+	}
 	if isFourChar && !strings.Contains(res.Details, fourCharAuctionSuffix) {
 		res.Details += fourCharAuctionSuffix
+	}
+	if !isFourChar && len(res.Username) >= 5 && strings.HasSuffix(res.Username, "bot") && !strings.Contains(res.Details, botOnlySuffix) {
+		res.Details += botOnlySuffix
 	}
 	return res
 }

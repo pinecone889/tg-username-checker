@@ -132,7 +132,7 @@ func TestHealthIndexAndErrors(t *testing.T) {
 	var health map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || health["status"] != "ok" || health["state"] != "idle" || health["version"] != "1.3.0" {
+	if resp.StatusCode != http.StatusOK || health["status"] != "ok" || health["state"] != "idle" || health["version"] != "1.3.5" {
 		t.Fatalf("unexpected health: status=%d body=%+v", resp.StatusCode, health)
 	}
 

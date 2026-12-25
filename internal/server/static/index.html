@@ -994,7 +994,7 @@
         <div class="brand-text">
           <h1>TG Username Checker</h1>
           <div class="brand-sub">
-            <span>4-этапная fail-closed проверка (Fragment → t.me → t.me/s/ → TON NFT) · строго через прокси и Kill Switch</span>
+            <span>5-этапная fail-closed проверка (Fragment → t.me → t.me/s/ → TON NFT → Peer API) · строго через прокси и Kill Switch</span>
             <span id="versionBadge" class="pill-mono muted"></span>
           </div>
         </div>
@@ -1304,7 +1304,7 @@
         <div class="banner banner-info" role="note">
           <span class="banner-icon">i</span>
           <div>
-            <strong>4-этапная fail-closed проверка:</strong> <span class="mono">Fragment → t.me → t.me/s/ → TON NFT</span> + фильтр системного резерва Telegram (<span class="mono">@admin</span>, <span class="mono">@support</span> и др.), все этапы строго через прокси + Kill Switch. Скрытый кулдаун и непубличный резерв можно окончательно подтвердить только в самом Telegram.
+            <strong>5-этапная fail-closed проверка:</strong> <span class="mono">Fragment → t.me → t.me/s/ → TON NFT → Fragment Peer API</span> + фильтр системного резерва Telegram (<span class="mono">@admin</span>, <span class="mono">@support</span>, <span class="mono">@joinchat</span> и др.), все этапы строго через прокси + Kill Switch без аккаунта. Скрытый кулдаун и непубличный резерв можно окончательно подтвердить только в самом Telegram.
           </div>
         </div>
 
@@ -1970,15 +1970,22 @@
     const detailsChildren = [];
     const baseDetails = r.details ? String(r.details) : '—';
     const baseDetailsLower = baseDetails.toLowerCase();
-    const isFourStageVerified = status === 'AVAILABLE' && baseDetailsLower.includes('4 этапа');
+    const isFiveStageVerified = status === 'AVAILABLE' && baseDetailsLower.includes('5 этапов');
+    const isFourStageVerified = status === 'AVAILABLE' && !isFiveStageVerified && baseDetailsLower.includes('4 этапа');
     const isReservedHandle = status === 'BLOCKED' &&
       (baseDetailsLower.includes('(reserved)') || baseDetailsLower.includes('зарезервированный системный юзернейм'));
 
     const statusCellChildren = [el('span', { className: 'status-badge st-' + status, text: status })];
-    if (isFourStageVerified) {
+    if (isFiveStageVerified) {
       statusCellChildren.push(el('span', {
         className: 'badge-verified',
-        title: 'Пройдены все 4 этапа проверки (Fragment → t.me → t.me/s/ → TON NFT)',
+        title: 'Пройдены все 5 этапов проверки (Fragment → t.me → t.me/s/ → TON NFT → Fragment Peer API)',
+        text: '5/5'
+      }));
+    } else if (isFourStageVerified) {
+      statusCellChildren.push(el('span', {
+        className: 'badge-verified',
+        title: 'Пройдены 4 этапа проверки (Fragment → t.me → t.me/s/ → TON NFT)',
         text: '4/4'
       }));
     }

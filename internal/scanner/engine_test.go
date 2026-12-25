@@ -1211,3 +1211,72 @@ func TestEngineReservedHandleNoRetryNoQuarantine(t *testing.T) {
 		t.Fatalf("reserved handle must not quarantine healthy proxy, got %+v", ps)
 	}
 }
+
+func TestEngineStage5PeerLookupPerProxySession(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+	mgr.SetMode(model.ProxyModeCustom)
+	mgr.LoadCustom("http://198.51.100.88:8080", "http")
+
+	var bootHits atomic.Int32
+	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/stars/buy":
+			bootHits.Add(1)
+			http.SetCookie(w, &http.Cookie{Name: "stel_ssid", Value: "engine_ssid_1234", Path: "/"})
+			_, _ = w.Write([]byte(`"apiUrl":"\/api?hash=11223344aabbccdd"`))
+		case "/api":
+			if r.Header.Get("Cookie") != "stel_ssid=engine_ssid_1234" {
+				_, _ = w.Write([]byte(`{"error":"Bad request"}`))
+				return
+			}
+			_ = r.ParseForm()
+			if r.FormValue("query") == "hiddenuser1" {
+				_, _ = w.Write([]byte(`{"ok":true,"found":{"name":"Hidden User","recipient":"r1"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"error":"No Telegram users found."}`))
+		default:
+			u := strings.TrimPrefix(r.URL.Path, "/username/")
+			_, _ = w.Write([]byte(availHTML(u)))
+		}
+	}))
+	defer fragSrv.Close()
+
+	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
+
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        fragSrv.URL,
+		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
+		PeerBaseURL:    fragSrv.URL,
+		RetryBaseDelay: 5 * time.Millisecond,
+		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+			return &http.Client{Timeout: timeout}, nil
+		},
+	})
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"hiddenuser1", "trulyfree99"},
+		Concurrency: 1,
+		MaxRetries:  1,
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	rHidden, err := store.GetByUsername(context.Background(), "hiddenuser1")
+	if err != nil || rHidden == nil || rHidden.Status != model.StatusTaken || !strings.Contains(rHidden.Details, "Hidden User") {
+		t.Fatalf("expected TAKEN via Stage 5 for hiddenuser1, got %+v (err=%v)", rHidden, err)
+	}
+	rFree, err := store.GetByUsername(context.Background(), "trulyfree99")
+	if err != nil || rFree == nil || rFree.Status != model.StatusAvailable || !strings.Contains(rFree.Details, "Проверено 5 этапов") {
+		t.Fatalf("expected AVAILABLE (5 stages) for trulyfree99, got %+v (err=%v)", rFree, err)
+	}
+	if bootHits.Load() != 1 {
+		t.Fatalf("expected single cached PeerSession bootstrap across both usernames on same proxy, got %d", bootHits.Load())
+	}
+}

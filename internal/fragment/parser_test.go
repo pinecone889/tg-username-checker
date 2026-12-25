@@ -228,3 +228,40 @@ func TestIsFragmentBannedDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestParseResponseHrefFallbackAndDataLater(t *testing.T) {
+	// Query redirect without data-username="@{u}" must isolate the exact href="/username/{u}" row
+	// without matching prefix-similar rows (/username/foobar or /username/foo/bar).
+	queryHTML := `<table>
+		<tr class="tm-row-selectable"><td><a href="/username/foobar">foobar</a></td><td class="tm-status-avail">On auction</td></tr>
+		<tr class="tm-row-selectable"><td><a href="/username/foo/bar">foo/bar</a></td><td class="tm-status-taken">Taken</td></tr>
+		<tr class="tm-row-selectable"><td><a href="/username/foo">foo</a></td><td class="tm-status-unavail">Sold</td></tr>
+	</table>`
+	st, det := ParseResponse(200, "https://fragment.com/?query=foo", queryHTML, "foo", false)
+	if st != model.StatusSold || !strings.Contains(det, "Sold") {
+		t.Fatalf("href fallback foo -> (%s, %q), want SOLD", st, det)
+	}
+
+	// Non-existent exact match when only prefix exists must fail closed as UNKNOWN.
+	st2, _ := ParseResponse(200, "https://fragment.com/?query=foob", queryHTML, "foob", false)
+	if st2 != model.StatusUnknown {
+		t.Fatalf("href prefix foob must fail closed as UNKNOWN, got %s", st2)
+	}
+
+	// Row-scoped data-later="1" annotates Coming soon; data-later="0" / "false" or other-row data-later="1" does not.
+	laterHTML := `<table>
+		<tr data-username="@later1" data-later="1"><td class="tm-status-unavail">Unavailable</td></tr>
+		<tr data-username="@notlater0" data-later="0"><td class="tm-status-unavail">Unavailable</td></tr>
+		<tr data-username="@notlaterf" data-later="false"><td class="tm-status-unavail">Unavailable</td></tr>
+	</table>`
+	stL, detL := ParseResponse(200, "https://fragment.com/?query=later1", laterHTML, "later1", false)
+	if stL != model.StatusAvailable || !strings.Contains(detL, "Coming soon") {
+		t.Fatalf("later1 -> (%s, %q), want AVAILABLE with Coming soon", stL, detL)
+	}
+	for _, u := range []string{"notlater0", "notlaterf"} {
+		stN, detN := ParseResponse(200, "https://fragment.com/?query="+u, laterHTML, u, false)
+		if stN != model.StatusAvailable || strings.Contains(detN, "Coming soon") {
+			t.Fatalf("%s -> (%s, %q), want AVAILABLE without Coming soon", u, stN, detN)
+		}
+	}
+}

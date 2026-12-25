@@ -54,6 +54,7 @@ type Options struct {
 	BaseURL        string
 	TmeBaseURL     string
 	NFTBaseURL     string
+	PeerBaseURL    string
 	ClientFactory  proxies.ClientFactory
 	RequestTimeout time.Duration
 	RetryBaseDelay time.Duration
@@ -191,6 +192,7 @@ type Engine struct {
 	baseURL        string
 	tmeBaseURL     string
 	nftBaseURL     string
+	peerBaseURL    string
 	clientFactory  proxies.ClientFactory
 	requestTimeout time.Duration
 	retryBaseDelay time.Duration
@@ -232,6 +234,10 @@ func NewEngine(opts Options) *Engine {
 	if nftBaseURL == "" {
 		nftBaseURL = fragment.DefaultNFTBaseURL
 	}
+	peerBaseURL := strings.TrimRight(strings.TrimSpace(opts.PeerBaseURL), "/")
+	if peerBaseURL == "" && baseURL == fragment.DefaultBaseURL {
+		peerBaseURL = fragment.DefaultBaseURL
+	}
 	factory := opts.ClientFactory
 	if factory == nil {
 		factory = fragment.NewHTTPClient
@@ -256,6 +262,7 @@ func NewEngine(opts Options) *Engine {
 		baseURL:         baseURL,
 		tmeBaseURL:      tmeBaseURL,
 		nftBaseURL:      nftBaseURL,
+		peerBaseURL:     peerBaseURL,
 		clientFactory:   factory,
 		requestTimeout:  reqTimeout,
 		retryBaseDelay:  retryBase,
@@ -282,6 +289,14 @@ func (e *Engine) SetTmeBaseURL(raw string) {
 func (e *Engine) SetNFTBaseURL(raw string) {
 	e.mu.Lock()
 	e.nftBaseURL = strings.TrimRight(strings.TrimSpace(raw), "/")
+	e.mu.Unlock()
+}
+
+// SetPeerBaseURL overrides the Fragment base URL used for Stage 5 searchStarsRecipient checks.
+// Passing an empty string disables Stage 5 checks.
+func (e *Engine) SetPeerBaseURL(raw string) {
+	e.mu.Lock()
+	e.peerBaseURL = strings.TrimRight(strings.TrimSpace(raw), "/")
 	e.mu.Unlock()
 }
 
@@ -736,10 +751,11 @@ func (e *Engine) executeCheck(
 
 	var (
 		client    *http.Client
+		peerSess  *fragment.PeerSession
 		clientErr error
 	)
 	if cache != nil {
-		client, clientErr = cache.get(proxyEntry)
+		client, peerSess, clientErr = cache.get(proxyEntry)
 	} else {
 		client, clientErr = e.clientFactory(proxyEntry, e.requestTimeout)
 		if clientErr == nil && client != nil {
@@ -761,8 +777,9 @@ func (e *Engine) executeCheck(
 		e.mu.Lock()
 		tmeBase := e.tmeBaseURL
 		nftBase := e.nftBaseURL
+		peerBase := e.peerBaseURL
 		e.mu.Unlock()
-		res = fragment.CheckUsernameDeep(ctx, client, e.baseURL, tmeBase, nftBase, username, isFourChar)
+		res = fragment.CheckUsernameDeepWithPeer(ctx, client, peerSess, e.baseURL, tmeBase, nftBase, peerBase, username, isFourChar)
 		res.ProxyUsed = proxyDisp
 		retryable = isRetryableStatus(res)
 	}
@@ -1063,58 +1080,64 @@ func (e *Engine) emitLog(level, msg string) {
 	}
 }
 
+type cachedClient struct {
+	client   *http.Client
+	peerSess *fragment.PeerSession
+}
+
 type clientCache struct {
 	mu      sync.Mutex
 	factory proxies.ClientFactory
 	timeout time.Duration
-	direct  *http.Client
-	byProxy map[string]*http.Client
+	direct  *cachedClient
+	byProxy map[string]*cachedClient
 }
 
 func newClientCache(factory proxies.ClientFactory, timeout time.Duration) *clientCache {
 	return &clientCache{
 		factory: factory,
 		timeout: timeout,
-		byProxy: make(map[string]*http.Client),
+		byProxy: make(map[string]*cachedClient),
 	}
 }
 
-func (c *clientCache) get(proxyEntry *model.ProxyEntry) (*http.Client, error) {
+func (c *clientCache) get(proxyEntry *model.ProxyEntry) (*http.Client, *fragment.PeerSession, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if proxyEntry == nil {
 		if c.direct != nil {
-			return c.direct, nil
+			return c.direct.client, c.direct.peerSess, nil
 		}
 		client, err := c.factory(nil, c.timeout)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		c.direct = client
-		return client, nil
+		c.direct = &cachedClient{client: client, peerSess: &fragment.PeerSession{}}
+		return c.direct.client, c.direct.peerSess, nil
 	}
 
 	key := proxies.EntryKey(proxyEntry)
 	if existing, ok := c.byProxy[key]; ok {
-		return existing, nil
+		return existing.client, existing.peerSess, nil
 	}
 	client, err := c.factory(proxyEntry, c.timeout)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	c.byProxy[key] = client
-	return client, nil
+	cc := &cachedClient{client: client, peerSess: &fragment.PeerSession{}}
+	c.byProxy[key] = cc
+	return cc.client, cc.peerSess, nil
 }
 
 func (c *clientCache) closeIdle() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.direct != nil {
-		c.direct.CloseIdleConnections()
+		c.direct.client.CloseIdleConnections()
 	}
-	for _, client := range c.byProxy {
-		client.CloseIdleConnections()
+	for _, cc := range c.byProxy {
+		cc.client.CloseIdleConnections()
 	}
 }
 

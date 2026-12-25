@@ -12,6 +12,8 @@ import (
 
 const (
 	fourCharAuctionSuffix = " | Только аукцион/покупка на Fragment (бесплатной регистрации 4-символьных нет)"
+	botOnlySuffix         = " | Имена на «bot» регистрируются только для ботов через @BotFather (не для личных аккаунтов и каналов)"
+	comingSoonSuffix      = " | Fragment: запланирован аукцион (Coming soon)"
 	softBlockDetails      = "Fragment вернул пустую страницу / редирект на главную (soft rate-limit прокси)"
 )
 
@@ -29,6 +31,8 @@ var (
 	reAnyStatus    = regexp.MustCompile(`(?is)<[a-z0-9]+\b[^>]*class\s*=\s*["'][^"']*\b(tm-status-(?:avail|taken|unavail|banned))\b[^"']*["'][^>]*>(.*?)</[a-z0-9]+>`)
 	reTags         = regexp.MustCompile(`(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>|<[^>]+>`)
 	reTableStart   = regexp.MustCompile(`(?is)<table\b`)
+	reTableRow     = regexp.MustCompile(`(?is)<tr\b[^>]*>.*?</tr>`)
+	reDataLater    = regexp.MustCompile(`(?is)\bdata-later\s*=\s*(?:["']\s*1\s*["']|1(?:\s|>|/))`)
 	reWhitespace   = regexp.MustCompile(`\s+`)
 )
 
@@ -76,6 +80,9 @@ func ParseResponse(httpStatus int, finalURL string, body string, username string
 		matches := findStatusMatches(row, false)
 		hasBanned := strings.Contains(strings.ToLower(row), "tm-status-banned")
 		status, details = mapStatusMatches(matches, hasBanned, row)
+		if status == model.StatusAvailable && hasDataLater(row) {
+			details += comingSoonSuffix
+		}
 	} else if isQueryRedirect {
 		if !hasAnyStatusOrRow(body, lowerBody) && isFragmentEmptyShell(lowerBody) {
 			return model.StatusRateLimited, softBlockDetails
@@ -161,16 +168,29 @@ func extractExactUserRow(body, username string) (string, bool) {
 	if username == "" {
 		return "", false
 	}
-	pattern := `(?is)<tr\b[^>]*\bdata-username\s*=\s*["']@` + regexp.QuoteMeta(username) + `["'][^>]*>.*?</tr>`
-	re, err := regexp.Compile(pattern)
+	quoted := regexp.QuoteMeta(username)
+	dataAttrRe, err := regexp.Compile(`(?is)<tr\b[^>]*\bdata-username\s*=\s*["']@` + quoted + `["'][^>]*>.*?</tr>`)
+	if err == nil {
+		if row := dataAttrRe.FindString(body); row != "" {
+			return row, true
+		}
+	}
+	// Fallback for /?query= redirects where non-Unavailable rows (Taken/Sold/Auction)
+	// omit data-username="@{u}" and link via href="/username/{u}".
+	hrefRe, err := regexp.Compile(`(?i)\bhref\s*=\s*["']/username/` + quoted + `["'?#]`)
 	if err != nil {
 		return "", false
 	}
-	row := re.FindString(body)
-	if row == "" {
-		return "", false
+	for _, row := range reTableRow.FindAllString(body, -1) {
+		if hrefRe.MatchString(row) {
+			return row, true
+		}
 	}
-	return row, true
+	return "", false
+}
+
+func hasDataLater(row string) bool {
+	return reDataLater.MatchString(row)
 }
 
 func findStatusMatches(scope string, headerOnly bool) []statusMatch {

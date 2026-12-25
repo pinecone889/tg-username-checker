@@ -4,32 +4,50 @@ import "strings"
 
 const reservedTelegramDetails = "Зарезервированный системный юзернейм Telegram (reserved) — недоступен для обычной регистрации"
 
-// reservedTelegramUsernames contains well-known Telegram system, security, and
-// official brand handles that Telegram reserves internally without exposing any
-// public profile on t.me or listing on Fragment (which would otherwise look
-// identical to free usernames in accountless checks).
+// reservedTelegramUsernames contains well-known Telegram system, security,
+// official brand handles, and official core.telegram.org/api/links reserved
+// t.me routing keywords (4+ chars) that Telegram reserves internally without
+// exposing a public profile on t.me or listing on Fragment.
 var reservedTelegramUsernames = map[string]struct{}{
 	"abuse":         {},
+	"account":       {},
+	"addlist":       {},
+	"addstickers":   {},
 	"admin":         {},
 	"administrator": {},
+	"auth":          {},
 	"botfather":     {},
+	"bugs":          {},
+	"call":          {},
+	"confirmphone":  {},
+	"contact":       {},
 	"dmca":          {},
 	"fragment":      {},
+	"giftcode":      {},
+	"help":          {},
+	"joinchat":      {},
 	"login":         {},
 	"mtproto":       {},
 	"notifications": {},
 	"official":      {},
+	"passport":      {},
 	"phishing":      {},
 	"premium":       {},
+	"press":         {},
+	"profile":       {},
 	"scam":          {},
 	"security":      {},
+	"setlanguage":   {},
 	"settings":      {},
+	"share":         {},
+	"socks":         {},
 	"spam":          {},
 	"spambot":       {},
 	"support":       {},
 	"system":        {},
 	"tdlib":         {},
 	"telegram":      {},
+	"terms":         {},
 	"ton":           {},
 	"verify":        {},
 	"wallet":        {},
