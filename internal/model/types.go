@@ -115,14 +115,18 @@ type ProxyPublic struct {
 
 // ProxyStats summarizes the proxy pool state and a sanitized sample.
 type ProxyStats struct {
-	Mode        ProxyMode     `json:"mode"`
-	Total       int           `json:"total"`
-	Alive       int           `json:"alive"`
-	Quarantined int           `json:"quarantined"`
-	Checking    bool          `json:"checking"`
-	Checked     int           `json:"checked"`
-	CheckTotal  int           `json:"check_total"`
-	Sample      []ProxyPublic `json:"sample"`
+	Mode          ProxyMode      `json:"mode"`
+	Total         int            `json:"total"`
+	Alive         int            `json:"alive"`
+	Quarantined   int            `json:"quarantined"`
+	Checking      bool           `json:"checking"`
+	Checked       int            `json:"checked"`
+	CheckTotal    int            `json:"check_total"`
+	TargetAlive   int            `json:"target_alive,omitempty"`
+	AvgLatencyMS  int64          `json:"avg_latency_ms"`
+	BestLatencyMS int64          `json:"best_latency_ms"`
+	Protocols     map[string]int `json:"protocols,omitempty"`
+	Sample        []ProxyPublic  `json:"sample"`
 }
 
 // ScanConfig specifies parameters for starting a scan job.

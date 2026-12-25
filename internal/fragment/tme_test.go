@@ -147,6 +147,43 @@ func TestParseTmeResponse(t *testing.T) {
 			wantSub:    "профиль не найден",
 		},
 		{
+			name:       "empty template with generic og:description You can contact @u stays EMPTY",
+			httpStatus: 200,
+			username:   "zqxwvk94821m",
+			body: `<meta name="robots" content="noindex, nofollow">
+				<meta property="og:title" content="Telegram: Contact @zqxwvk94821m">
+				<meta property="og:image" content="https://telegram.org/img/t_logo_2x.png">
+				<meta property="og:description" content="You can contact @zqxwvk94821m right away.">
+				<div class="tgme_page_icon"><i class="tgme_icon_user"></i></div>
+				<div class="tgme_page_description">If you have <strong>Telegram</strong>, you can contact <a class="tgme_username_link">@zqxwvk94821m</a> right away.</div>`,
+			wantStatus: "EMPTY",
+			wantSub:    "профиль не найден",
+		},
+		{
+			name:       "homepage trap with Fast. Secure. Powerful. og:description stays UNKNOWN",
+			httpStatus: 200,
+			username:   "ton",
+			body:       `<html><head><meta property="og:title" content="Telegram – a new era of messaging"><meta property="og:description" content="Fast. Secure. Powerful."><meta property="og:image" content="https://telegram.org/img/t_logo_2x.png"></head><body>Telegram</body></html>`,
+			wantStatus: "UNKNOWN",
+			wantSub:    "общая страница Telegram",
+		},
+		{
+			name:       "profile with non-generic og:description and Telegram markup is TAKEN",
+			httpStatus: 200,
+			username:   "biouser",
+			body:       `<meta property="og:site_name" content="Telegram"><meta property="og:title" content="Telegram: Contact @biouser"><meta property="og:description" content="Founder of Acme Labs">`,
+			wantStatus: "TAKEN",
+			wantSub:    "Founder of Acme Labs",
+		},
+		{
+			name:       "captive portal with non-generic og:description without Telegram markup stays UNKNOWN",
+			httpStatus: 200,
+			username:   "freeuser",
+			body:       `<meta property="og:description" content="Please log in to airport Wi-Fi"><h1>Login</h1>`,
+			wantStatus: "UNKNOWN",
+			wantSub:    "Login",
+		},
+		{
 			name:       "captive portal 200 HTML fails closed as UNKNOWN",
 			httpStatus: 200,
 			username:   "zqxwvk94821m",
@@ -384,10 +421,45 @@ func TestCheckUsernameDeep_FourStagesFailClosedOverProxy(t *testing.T) {
 		t.Fatalf("3-stage tme429 must fail closed, got %+v", r3Err)
 	}
 
+	// 12. Reserved Telegram system handles (e.g. admin, support, settings) fail closed as BLOCKED (not AVAILABLE).
+	for _, reserved := range []string{"admin", "support", "settings"} {
+		rRes := CheckUsernameDeep(context.Background(), client, fragSrv.URL, tmeSrv.URL, nftSrv.URL, reserved, false)
+		if rRes.Status != model.StatusBlocked || !IsNonRetryableBlockedDetails(rRes.Details) || !IsTelegramReservedDetails(rRes.Details) {
+			t.Fatalf("reserved %q -> %+v, want non-retryable BLOCKED (reserved)", reserved, rRes)
+		}
+	}
+	// 13. 1-stage CheckUsernameDeep (tmeBaseURL == "" && nftBaseURL == "") also enforces reserved guard.
+	r1Reserved := CheckUsernameDeep(context.Background(), client, fragSrv.URL, "", "", "admin", false)
+	if r1Reserved.Status != model.StatusBlocked || !IsTelegramReservedDetails(r1Reserved.Details) {
+		t.Fatalf("1-stage reserved admin -> %+v, want BLOCKED (reserved)", r1Reserved)
+	}
+
 	if directHits.Load() != 0 {
 		t.Fatalf("LEAK: directHits = %d, want 0", directHits.Load())
 	}
-	if fragProxy.Load() != 12 || tmeProxy.Load() != 11 || chanProxy.Load() != 7 || nftProxy.Load() != 4 {
+	if fragProxy.Load() != 16 || tmeProxy.Load() != 14 || chanProxy.Load() != 10 || nftProxy.Load() != 7 {
 		t.Fatalf("unexpected proxied hit counts: frag=%d tme=%d chan=%d nft=%d", fragProxy.Load(), tmeProxy.Load(), chanProxy.Load(), nftProxy.Load())
+	}
+}
+
+func TestReservedTelegramHelpers(t *testing.T) {
+	for _, u := range []string{"admin", "@SUPPORT", "settings", "security", "telegram"} {
+		if !IsReservedTelegramUsername(u) {
+			t.Errorf("expected %q to be reserved", u)
+		}
+	}
+	for _, u := range []string{"zqxwvk94821m", "free", "test", "user", "news", ""} {
+		if IsReservedTelegramUsername(u) {
+			t.Errorf("expected %q NOT to be reserved", u)
+		}
+	}
+	if !IsNonRetryableBlockedDetails("Заблокирован на Fragment (BANNED)") {
+		t.Error("expected Fragment BANNED to be non-retryable")
+	}
+	if !IsNonRetryableBlockedDetails(reservedTelegramDetails) {
+		t.Error("expected Telegram reserved details to be non-retryable")
+	}
+	if IsNonRetryableBlockedDetails("HTTP 403 (Cloudflare challenge)") {
+		t.Error("expected Cloudflare 403 to remain retryable")
 	}
 }

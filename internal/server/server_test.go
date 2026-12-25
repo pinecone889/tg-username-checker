@@ -132,7 +132,7 @@ func TestHealthIndexAndErrors(t *testing.T) {
 	var health map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || health["status"] != "ok" || health["state"] != "idle" || health["version"] != "1.2.0" {
+	if resp.StatusCode != http.StatusOK || health["status"] != "ok" || health["state"] != "idle" || health["version"] != "1.3.0" {
 		t.Fatalf("unexpected health: status=%d body=%+v", resp.StatusCode, health)
 	}
 
@@ -572,5 +572,54 @@ func TestProxiesCheckDualTargetURLs(t *testing.T) {
 	}
 	if hits1 != 1 || hits2 != 1 {
 		t.Fatalf("expected both dual targets probed once, got hits1=%d hits2=%d", hits1, hits2)
+	}
+}
+
+func TestProxiesFetchAndCheckTargetAliveAndTimeoutClamp(t *testing.T) {
+	if got := clampHealthCheckTimeout(0); got != 0 {
+		t.Fatalf("clampHealthCheckTimeout(0) = %s, want 0", got)
+	}
+	if got := clampHealthCheckTimeout(200); got != time.Second {
+		t.Fatalf("clampHealthCheckTimeout(200) = %s, want 1s", got)
+	}
+	if got := clampHealthCheckTimeout(60000); got != 30*time.Second {
+		t.Fatalf("clampHealthCheckTimeout(60000) = %s, want 30s", got)
+	}
+
+	listSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("http://198.51.100.1:8080\nsocks5://198.51.100.2:1080\nhttp://198.51.100.3:8080\n"))
+	}))
+	defer listSrv.Close()
+
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer targetSrv.Close()
+
+	mgr := proxies.NewManager(func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+		return &http.Client{Timeout: timeout}, nil
+	})
+	srv := New(Options{
+		ProxyMgr:       mgr,
+		GitHubURLs:     []string{listSrv.URL},
+		ProxyCheckURLs: []string{targetSrv.URL},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/api/proxies/fetch", "application/json", strings.NewReader(`{"health_check":true,"limit":10,"target_alive":2,"timeout_ms":2000}`))
+	if err != nil {
+		t.Fatalf("POST /api/proxies/fetch: %v", err)
+	}
+	var out struct {
+		Fetched    int              `json:"fetched"`
+		ProxyStats model.ProxyStats `json:"proxy_stats"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK || out.Fetched != 3 || out.ProxyStats.Alive < 2 || out.ProxyStats.TargetAlive != 2 {
+		t.Fatalf("unexpected fetch response: status=%d out=%+v", resp.StatusCode, out)
 	}
 }

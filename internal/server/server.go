@@ -24,7 +24,7 @@ import (
 var embeddedIndexHTML []byte
 
 const (
-	appVersion          = "1.2.0"
+	appVersion          = "1.3.0"
 	maxRequestBodyBytes = 10 << 20 // 10 MiB
 	maxMultipartMemory  = 4 << 20  // 4 MiB
 	defaultResultsLimit = 500
@@ -582,6 +582,7 @@ func (s *Server) handleProxiesFetch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		HealthCheck *bool `json:"health_check"`
 		Limit       int   `json:"limit"`
+		TargetAlive int   `json:"target_alive"`
 		TimeoutMS   int   `json:"timeout_ms"`
 	}
 	if err := decodeJSON(w, r, &req, true); err != nil {
@@ -611,7 +612,11 @@ func (s *Server) handleProxiesFetch(w http.ResponseWriter, r *http.Request) {
 
 	var stats model.ProxyStats
 	if healthCheck {
-		stats = s.proxyMgr.HealthCheckTargets(r.Context(), s.proxyCheckURLs, req.Limit, timeout, func(ps model.ProxyStats) {
+		targetAlive := req.TargetAlive
+		if targetAlive <= 0 {
+			targetAlive = proxies.DefaultTargetAlive
+		}
+		stats = s.proxyMgr.HealthCheckWithTarget(r.Context(), s.proxyCheckURLs, req.Limit, targetAlive, timeout, func(ps model.ProxyStats) {
 			s.hub.Broadcast("proxy_stats", ps)
 		})
 	} else {
@@ -636,8 +641,9 @@ func (s *Server) handleProxiesCheck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Limit     int `json:"limit"`
-		TimeoutMS int `json:"timeout_ms"`
+		Limit       int `json:"limit"`
+		TargetAlive int `json:"target_alive"`
+		TimeoutMS   int `json:"timeout_ms"`
 	}
 	if err := decodeJSON(w, r, &req, true); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -646,7 +652,7 @@ func (s *Server) handleProxiesCheck(w http.ResponseWriter, r *http.Request) {
 
 	timeout := clampHealthCheckTimeout(req.TimeoutMS)
 
-	stats := s.proxyMgr.HealthCheckTargets(r.Context(), s.proxyCheckURLs, req.Limit, timeout, func(ps model.ProxyStats) {
+	stats := s.proxyMgr.HealthCheckWithTarget(r.Context(), s.proxyCheckURLs, req.Limit, req.TargetAlive, timeout, func(ps model.ProxyStats) {
 		s.hub.Broadcast("proxy_stats", ps)
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -800,9 +806,12 @@ func methodNotAllowed(w http.ResponseWriter, allow string) {
 
 func clampHealthCheckTimeout(timeoutMS int) time.Duration {
 	if timeoutMS <= 0 {
-		return 5 * time.Second
+		return 0 // defer to proxies package default
 	}
 	d := time.Duration(timeoutMS) * time.Millisecond
+	if d < time.Second {
+		return time.Second
+	}
 	if d > 30*time.Second {
 		return 30 * time.Second
 	}

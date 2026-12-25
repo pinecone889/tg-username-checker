@@ -3,7 +3,6 @@ package proxies
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,29 +16,29 @@ import (
 )
 
 const (
-	defaultHealthCheckLimit  = 150
-	maxHealthCheckLimit      = 300
-	defaultHealthCheckTime   = 5 * time.Second
-	healthCheckWorkers       = 25
-	defaultFetchTimeout      = 15 * time.Second
-	maxFetchBodyBytes        = 5 << 20 // 5 MB per list
-	maxHealthCheckBodyBytes  = 512 << 10
-	quarantineFailThreshold  = 2
-	maxSampleSize            = 30
-	defaultBrowserUserAgent  = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	// DefaultTargetAlive is the adaptive target of live dual-target proxies
+	// sought on refresh (provides a comfortable buffer above 50).
+	DefaultTargetAlive = 60
+
+	defaultHealthCheckLimit      = 12000
+	maxHealthCheckLimit          = 20000
+	maxTargetAlive               = 300
+	defaultHealthCheckTime       = 5 * time.Second
+	healthCheckWorkers           = 280
+	defaultFetchTimeout          = 15 * time.Second
+	maxFetchBodyBytes            = 5 << 20 // 5 MB per list
+	maxHealthCheckBodyBytes      = 512 << 10
+	quarantineHardBanThreshold   = 2
+	quarantineTransientThreshold = 3
+	maxSampleSize                = 60
+	progressEmitInterval         = 150 * time.Millisecond
+	defaultBrowserUserAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 // DefaultHealthCheckURLs lists the default dual-target health check URLs.
 var DefaultHealthCheckURLs = []string{
 	"https://fragment.com",
 	"https://t.me",
-}
-
-// DefaultGitHubURLs lists the canonical free proxy list sources.
-var DefaultGitHubURLs = []string{
-	"https://raw.githubusercontent.com/proxmint/free-proxy-list/main/proxies/elite.txt",
-	"https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/all.txt",
-	"https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/all/data.txt",
 }
 
 var cloudflareMarkers = []string{
@@ -59,6 +58,7 @@ type proxyPool struct {
 	index          map[string]int
 	cursor         int
 	hasHealthCheck bool
+	targetAlive    int
 }
 
 func newProxyPool(entries []model.ProxyEntry) *proxyPool {
@@ -142,55 +142,6 @@ func (m *Manager) LoadCustom(raw, defaultScheme string) (parsed, rejected, dupli
 	return len(entries), rejected, duplicates
 }
 
-// FetchGitHub downloads free proxy lists from urls (or DefaultGitHubURLs when empty),
-// parses and deduplicates them, and replaces the GitHub pool if at least one list succeeds.
-func (m *Manager) FetchGitHub(ctx context.Context, urls []string) (fetched, rejected, duplicates int, err error) {
-	sources := urls
-	if len(sources) == 0 {
-		sources = DefaultGitHubURLs
-	}
-
-	client := newStrictDirectClient(defaultFetchTimeout)
-	defer client.CloseIdleConnections()
-	var (
-		combined  strings.Builder
-		succeeded int
-		errs      []error
-	)
-
-	for _, src := range sources {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			errs = append(errs, ctxErr)
-			break
-		}
-
-		body, fetchErr := fetchListBody(ctx, client, src)
-		if fetchErr != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", src, fetchErr))
-			continue
-		}
-
-		succeeded++
-		combined.WriteString(body)
-		combined.WriteByte('\n')
-	}
-
-	if succeeded == 0 {
-		if len(errs) == 0 {
-			return 0, 0, 0, errors.New("no proxy sources configured")
-		}
-		return 0, 0, 0, errors.Join(errs...)
-	}
-
-	entries, rejected, duplicates := ParseList(combined.String(), "http")
-
-	m.mu.Lock()
-	m.github = newProxyPool(entries)
-	m.mu.Unlock()
-
-	return len(entries), rejected, duplicates, nil
-}
-
 // HealthCheck probes up to limit proxies from the active pool against targetURL
 // (or DefaultHealthCheckURLs when targetURL is empty).
 func (m *Manager) HealthCheck(
@@ -218,12 +169,33 @@ func (m *Manager) HealthCheckTargets(
 	timeout time.Duration,
 	onProgress func(model.ProxyStats),
 ) model.ProxyStats {
+	return m.HealthCheckWithTarget(ctx, targetURLs, limit, 0, timeout, onProgress)
+}
+
+// HealthCheckWithTarget probes up to limit proxies sequentially across all
+// targetURLs. When targetAlive > 0, probing stops early via context cancellation
+// as soon as targetAlive proxies pass all targets, so dead tail sockets abort
+// promptly without overwriting unchecked entries.
+func (m *Manager) HealthCheckWithTarget(
+	ctx context.Context,
+	targetURLs []string,
+	limit int,
+	targetAlive int,
+	timeout time.Duration,
+	onProgress func(model.ProxyStats),
+) model.ProxyStats {
 	targetsList := normalizeTargetURLs(targetURLs)
 	if limit <= 0 {
 		limit = defaultHealthCheckLimit
 	}
 	if limit > maxHealthCheckLimit {
 		limit = maxHealthCheckLimit
+	}
+	if targetAlive < 0 {
+		targetAlive = 0
+	}
+	if targetAlive > maxTargetAlive {
+		targetAlive = maxTargetAlive
 	}
 	if timeout <= 0 {
 		timeout = defaultHealthCheckTime
@@ -252,13 +224,37 @@ func (m *Manager) HealthCheckTargets(
 	m.checking = true
 	m.checked = 0
 	m.checkTotal = checkCount
+	pool.targetAlive = targetAlive
 	initialStats := m.statsLocked()
 	factory := m.factory
 	m.mu.Unlock()
 
+	var (
+		completed  int
+		aliveFound int
+		finalStats model.ProxyStats
+		finalized  bool
+	)
+	defer func() {
+		if finalized {
+			return
+		}
+		m.mu.Lock()
+		if completed > 0 {
+			sortPoolEntries(pool)
+			pool.hasHealthCheck = true
+			pool.cursor = 0
+		}
+		m.checking = false
+		m.mu.Unlock()
+	}()
+
 	if onProgress != nil {
 		onProgress(initialStats)
 	}
+
+	probeCtx, probeCancel := context.WithCancel(ctx)
+	defer probeCancel()
 
 	workers := healthCheckWorkers
 	if len(targets) < workers {
@@ -271,19 +267,32 @@ func (m *Manager) HealthCheckTargets(
 	}
 	close(jobs)
 
-	var completed int
-	var wg sync.WaitGroup
+	var (
+		lastEmitAt time.Time
+		wg         sync.WaitGroup
+	)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for entry := range jobs {
-				if ctx.Err() != nil {
+				if probeCtx.Err() != nil {
 					return
 				}
 
-				alive, latencyMS := probeProxyTargets(ctx, factory, &entry, targetsList, timeout)
+				alive, latencyMS := probeProxyTargets(probeCtx, factory, &entry, targetsList, timeout)
+				// Never record aborted in-flight probes as dead or checked when
+				// canceled due to parent cancellation or reaching targetAlive.
+				if !alive && probeCtx.Err() != nil {
+					return
+				}
+
 				key := EntryKey(&entry)
+				var (
+					shouldEmit    bool
+					progressStats model.ProxyStats
+					reachedTarget bool
+				)
 
 				m.mu.Lock()
 				if idx, ok := pool.find(key); ok {
@@ -293,6 +302,10 @@ func (m *Manager) HealthCheckTargets(
 						e.Quarantined = false
 						e.FailStreak = 0
 						e.LatencyMS = latencyMS
+						aliveFound++
+						if targetAlive > 0 && aliveFound >= targetAlive {
+							reachedTarget = true
+						}
 					} else {
 						e.Alive = false
 						e.LatencyMS = latencyMS
@@ -300,10 +313,17 @@ func (m *Manager) HealthCheckTargets(
 				}
 				m.checked++
 				completed++
-				progressStats := m.statsLocked()
+				if onProgress != nil && (reachedTarget || lastEmitAt.IsZero() || time.Since(lastEmitAt) >= progressEmitInterval) {
+					lastEmitAt = time.Now()
+					progressStats = m.statsLocked()
+					shouldEmit = true
+				}
 				m.mu.Unlock()
 
-				if onProgress != nil {
+				if reachedTarget {
+					probeCancel()
+				}
+				if shouldEmit {
 					onProgress(progressStats)
 				}
 			}
@@ -319,7 +339,8 @@ func (m *Manager) HealthCheckTargets(
 		pool.cursor = 0
 	}
 	m.checking = false
-	finalStats := m.statsLocked()
+	finalStats = m.statsLocked()
+	finalized = true
 	m.mu.Unlock()
 
 	if onProgress != nil {
@@ -409,10 +430,9 @@ func (m *Manager) ReportSuccess(displayOrKey string, latencyMS int64) {
 }
 
 // ReportFailure increments the consecutive failure streak for the matching proxy.
-// After 2 consecutive failures (including 403/429), the proxy is quarantined and
-// removed from active rotation.
+// Hard bans (403/429/Cloudflare/soft-block) quarantine after 2 consecutive hits;
+// transient network errors quarantine after 3 consecutive hits.
 func (m *Manager) ReportFailure(displayOrKey string, hardBan bool) {
-	_ = hardBan
 	if displayOrKey == "" {
 		return
 	}
@@ -426,7 +446,11 @@ func (m *Manager) ReportFailure(displayOrKey string, hardBan bool) {
 	}
 	e := &pool.entries[idx]
 	e.FailStreak++
-	if e.FailStreak >= quarantineFailThreshold {
+	threshold := quarantineTransientThreshold
+	if hardBan {
+		threshold = quarantineHardBanThreshold
+	}
+	if e.FailStreak >= threshold {
 		e.Quarantined = true
 		e.Alive = false
 	}
@@ -453,6 +477,7 @@ func (m *Manager) statsLocked() model.ProxyStats {
 		return stats
 	}
 
+	stats.TargetAlive = pool.targetAlive
 	stats.Total = len(pool.entries)
 	sampleLen := len(pool.entries)
 	if sampleLen > maxSampleSize {
@@ -460,10 +485,28 @@ func (m *Manager) statsLocked() model.ProxyStats {
 	}
 	stats.Sample = make([]model.ProxyPublic, 0, sampleLen)
 
+	var (
+		protocols    map[string]int
+		latencySum   int64
+		latencyCount int64
+		bestLatency  int64
+	)
+
 	for i := range pool.entries {
 		e := pool.entries[i]
 		if e.Alive && !e.Quarantined {
 			stats.Alive++
+			if protocols == nil {
+				protocols = make(map[string]int, 4)
+			}
+			protocols[e.Scheme]++
+			if e.LatencyMS > 0 {
+				latencySum += e.LatencyMS
+				latencyCount++
+				if bestLatency == 0 || e.LatencyMS < bestLatency {
+					bestLatency = e.LatencyMS
+				}
+			}
 		}
 		if e.Quarantined {
 			stats.Quarantined++
@@ -471,6 +514,14 @@ func (m *Manager) statsLocked() model.ProxyStats {
 		if len(stats.Sample) < maxSampleSize {
 			stats.Sample = append(stats.Sample, e.Public())
 		}
+	}
+
+	if len(protocols) > 0 {
+		stats.Protocols = protocols
+	}
+	if latencyCount > 0 {
+		stats.AvgLatencyMS = latencySum / latencyCount
+		stats.BestLatencyMS = bestLatency
 	}
 
 	return stats
@@ -612,30 +663,6 @@ func isExpectedTargetBody(targetURL, body string) bool {
 	default:
 		return true
 	}
-}
-
-func fetchListBody(ctx context.Context, client *http.Client, listURL string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", defaultBrowserUserAgent)
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBodyBytes))
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
 }
 
 func hasCloudflareMarker(body string) bool {

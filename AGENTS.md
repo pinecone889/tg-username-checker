@@ -8,9 +8,9 @@ Go backend (`modernc.org/sqlite`, zero CGo) with an embedded Russian single-page
 | --- | --- |
 | `go.mod`, `go.sum`, `internal/model/types.go`, `.gitignore`, `.devcontainer/devcontainer.json`, `README.md`, `AGENTS.md` | Module, canonical JSON/domain types, devcontainer, docs |
 | `internal/validator/` | Telegram username rules (5-32 free, optional 4-char Fragment-only), input cleanup and dedup |
-| `internal/fragment/` | Fragment.com 2026 HTML parser (soft-block detection, `IsFragmentBannedDetails`), `t.me` / `t.me/s/` verifiers, `nft.go` (`nft.fragment.com`), SOCKS4/4a dialer, strict-TLS HTTP client |
+| `internal/fragment/` | Fragment.com 2026 HTML parser (soft-block detection, `IsFragmentBannedDetails`), `reserved.go` (Telegram system/reserved handle guard, `IsNonRetryableBlockedDetails`), `t.me` / `t.me/s/` verifiers, `nft.go` (`nft.fragment.com`), SOCKS4/4a dialer, strict-TLS HTTP client |
 | `internal/generator/` | Procedural username generator (`cv`, `vc`, `mixed`) with `skipFn` |
-| `internal/proxies/` | Multi-format proxy parser (masked display, SSRF/loopback rejection) and pool manager |
+| `internal/proxies/` | Multi-format proxy parser (masked display, SSRF/loopback rejection), `sources.go` (curated tiered anonymous/elite proxy feeds, concurrent fetch, priority interleaving), and adaptive target-alive pool manager |
 | `internal/storage/` | Pure-Go SQLite store (WAL, `MaxOpenConns(1)`, `ClearAll`) and atomic TXT/CSV/JSON exporter |
 | `internal/scanner/` | Engine state machine (`idle`, `running`, `paused`, `stopping`), dynamic retry queue, `Rescan`, `ClearHistory` |
 | `internal/server/` | Embedded SPA, HTTP API, non-blocking SSE hub |
@@ -23,7 +23,7 @@ Go backend (`modernc.org/sqlite`, zero CGo) with an embedded Russian single-page
 - **No import cycles.** `internal/proxies` accepts `ClientFactory func(*model.ProxyEntry, time.Duration) (*http.Client, error)` instead of importing `internal/fragment`.
 - **Deadlock and race safety.**
   - Keep scanner retries in an unbounded mutex-protected slice queue (`jobQueue` with delayed `readyAt` and a wake broadcast channel). Never push retries synchronously into a bounded worker channel.
-  - Guard `HealthCheckTargets` (and `HealthCheck`, which delegates to it) with `m.checking` under `m.mu` so overlapping calls return current stats instead of spawning duplicate pools. Default targets are `https://fragment.com` and `https://t.me`, probing sequentially over one reused proxied `*http.Client` and checking expected domain keywords (`fragment` / `telegram`) on real hosts to reject captive portals.
+  - Guard `HealthCheckWithTarget` (and `HealthCheckTargets`/`HealthCheck`, which delegate to it) with `m.checking` under `m.mu` (reset via `defer`) so overlapping calls return current stats instead of spawning duplicate pools. Default targets are `https://fragment.com` and `https://t.me`, probing sequentially over one reused proxied `*http.Client` and checking expected domain keywords (`fragment` / `telegram`) on real hosts to reject captive portals. Early cancellation on reaching `targetAlive` must never overwrite canceled in-flight probes as dead or checked.
   - Select on `ctx.Done()` in pause gates and retry waits so `Stop()` while paused exits cleanly.
   - Call hooks (`OnResult`, `OnStats`, `OnProxyStats`, `OnCleared`, `onProgress`), SQLite I/O, and HTTP requests outside mutexes.
   - Keep lock ordering strict: `opMu` before `mu` (`ClearHistory` holds `opMu.Lock()` and checks `e.state != ScanStateIdle` / `e.clearing`; `Rescan` holds `opMu.RLock()`).
@@ -43,8 +43,8 @@ Go backend (`modernc.org/sqlite`, zero CGo) with an embedded Russian single-page
 - `GET /api/results?status=&q=&limit=500&offset=0`: `{items, total, stats}`
 - `POST /api/results/clear`: clears SQLite, resets session stats and exports, emits SSE `cleared` -> `{cleared, deleted, stats}` (returns `409 Conflict` while a scan is active)
 - `POST /api/proxies/load`: JSON `{text, default_scheme}` or `multipart/form-data` (`file`, `default_scheme`) -> `{parsed, rejected, duplicates, proxy_stats}`
-- `POST /api/proxies/fetch`: `{health_check, limit, timeout_ms}` -> `{fetched, proxy_stats}`
-- `POST /api/proxies/check`: `{limit, timeout_ms}` -> `{proxy_stats}`
+- `POST /api/proxies/fetch`: `{health_check, limit, target_alive, timeout_ms}` -> `{fetched, proxy_stats}`
+- `POST /api/proxies/check`: `{limit, target_alive, timeout_ms}` -> `{proxy_stats}`
 - `POST /api/proxies/mode`: `{mode}` -> `{proxy_stats}`
 - `GET /api/proxies/status`: `ProxyStats`
 - `GET /api/export/available.txt`, `GET /api/export/results.csv`, `GET /api/export/results.json`
@@ -64,10 +64,10 @@ Go backend (`modernc.org/sqlite`, zero CGo) with an embedded Russian single-page
    - Unmatched -> `UNKNOWN` with tag-stripped snippet (~120 chars)
 5. 4-stage fail-closed deep verification (`CheckUsernameDeep`, reusing the exact caller `*http.Client` across all stages; `nil` client returns `StatusError`, `CheckUsernameWithTme` delegates to 3-stage mode with empty `nftBaseURL`):
    - Stage 1 (`fragment.com`): continue only when status is `AVAILABLE`.
-   - Stage 2 (`t.me/{username}`, 512 KiB cap): any active profile marker (`tgme_page_title`, `tgme_page_extra`, `tgme_page_photo_image`, `tgme_page_verified`, `tgme_page_additional`, `tgme_page_context_link`, non-generic `og:title`, custom `og:image`, non-generic `tgme_page_description`) -> `TAKEN`. Strict `EMPTY` requires zero active signals plus `tgme_icon_user`, (`noindex, nofollow` or generic contact description), and Telegram markup. Homepage traps (like `t.me/ton`), captive portals, junk 200 HTML, and errors fail closed (`UNKNOWN`/`RATE_LIMITED`/`BLOCKED`/`ERROR`), never `AVAILABLE`.
+   - Stage 2 (`t.me/{username}`, 512 KiB cap): any active profile marker (`tgme_page_title`, `tgme_page_extra`, `tgme_page_photo_image`, `tgme_page_verified`, `tgme_page_additional`, `tgme_page_context_link`, non-generic `og:title`, custom `og:image`, non-generic `og:description`, non-generic `tgme_page_description`) -> `TAKEN`. Strict `EMPTY` requires zero active signals plus `tgme_icon_user`, (`noindex, nofollow` or generic contact description), and Telegram markup. Homepage traps (like `t.me/ton`), captive portals, junk 200 HTML, and errors fail closed (`UNKNOWN`/`RATE_LIMITED`/`BLOCKED`/`ERROR`), never `AVAILABLE`.
    - Stage 3 (`t.me/s/{username}`, shallow `*http.Client` copy with `ErrUseLastResponse`, 512 KiB cap): HTTP 200 with channel markers (`tgme_channel_info`, `tgme_widget_message`, `tgme_page_title`) -> `TAKEN`; 3xx redirecting to same host `/{username}` -> `EMPTY`; unrelated redirect -> `ERROR`; junk 200 -> `UNKNOWN`.
-   - Stage 4 (`nft.fragment.com/username/{username}.json`, 64 KiB cap): HTTP 200 matching JSON name/Fragment ref -> `SOLD`; `404` -> `ABSENT` (keeps `AVAILABLE` with `Проверено 4 этапа` details); junk/unrelated 200 -> `UNKNOWN`; `429`/`403`/`503`/CF handled fail-closed.
-6. `isRetryableStatus` uses `fragment.IsFragmentBannedDetails(res.Details)` so standalone BANNED (`(banned)`, `banned on fragment`, `sold / banned`) is non-retryable and does not quarantine healthy proxies.
+   - Stage 4 (`nft.fragment.com/username/{username}.json`, 64 KiB cap): HTTP 200 matching JSON name/Fragment ref -> `SOLD`; `404` -> `ABSENT` (keeps `AVAILABLE` with `Проверено 4 этапа` details, unless intercepted by the local Telegram reserved/system handle guard `reserved.go` -> non-retryable `BLOCKED`); junk/unrelated 200 -> `UNKNOWN`; `429`/`403`/`503`/CF handled fail-closed.
+6. `isRetryableStatus` uses `fragment.IsNonRetryableBlockedDetails(res.Details)` (`IsFragmentBannedDetails` || `IsTelegramReservedDetails`) so standalone BANNED (`(banned)`, `banned on fragment`, `sold / banned`) and local Telegram reserved handles (`(reserved)`) are non-retryable and do not quarantine healthy proxies.
 7. When `isFourChar` is true and status is `AVAILABLE` or `AUCTION`, append the Fragment-only auction warning to `details`.
 
 ## Security Invariants

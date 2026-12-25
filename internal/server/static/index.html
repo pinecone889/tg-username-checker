@@ -264,6 +264,43 @@
     margin-left: 6px;
     vertical-align: middle;
   }
+  .badge-reserved {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    letter-spacing: 0.02em;
+    color: var(--rose);
+    background: var(--rose-soft);
+    border: 1px solid rgba(244, 63, 94, 0.4);
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .proxy-quality-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .proxy-q-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .proxy-q-chip-ok {
+    color: var(--green);
+    border-color: rgba(16, 185, 129, 0.35);
+    background: var(--green-soft);
+  }
 
   /* Status badges */
   .status-badge {
@@ -1152,18 +1189,21 @@
 
           <div class="subpanel">
             <div class="subpanel-head">
-              <span class="subpanel-title">GitHub списки и проверка прокси (fragment.com + t.me)</span>
+              <span class="subpanel-title">Публичные прокси и адаптивная проверка (fragment.com + t.me)</span>
               <div class="btn-row" style="gap:6px;">
+                <label for="proxyTargetAlive" style="margin:0; font-size:11.5px;">Цель живых:</label>
+                <input id="proxyTargetAlive" type="number" min="1" max="300" value="60" style="width:62px; padding:4px 7px; font-size:12px;">
                 <label for="proxyCheckLimit" style="margin:0; font-size:11.5px;">Лимит:</label>
-                <input id="proxyCheckLimit" type="number" min="1" max="300" value="150" style="width:68px; padding:4px 7px; font-size:12px;">
+                <input id="proxyCheckLimit" type="number" min="1" max="20000" value="12000" style="width:76px; padding:4px 7px; font-size:12px;">
                 <label for="proxyCheckTimeout" style="margin:0; font-size:11.5px;">Таймаут, мс:</label>
-                <input id="proxyCheckTimeout" type="number" min="1000" max="30000" step="500" value="5000" style="width:76px; padding:4px 7px; font-size:12px;">
+                <input id="proxyCheckTimeout" type="number" min="1000" max="30000" step="500" value="5000" style="width:74px; padding:4px 7px; font-size:12px;">
               </div>
             </div>
-            <div class="hint">Pre-flight проверяет оба хоста: <span class="mono">fragment.com</span> + <span class="mono">t.me</span> (отсеивает captive portal и частичные блокировки).</div>
+            <div class="hint">Pre-flight проверяет оба хоста: <span class="mono">fragment.com</span> + <span class="mono">t.me</span> (отсеивает captive portal и частичные блокировки) и останавливается сразу после набора цели живых прокси.</div>
+            <div id="proxyQualityBar" class="proxy-quality-bar hidden" aria-live="polite"></div>
 
             <div class="btn-row">
-              <button type="button" id="btnFetchProxies" class="btn btn-sm btn-primary">Подтянуть с GitHub + проверить</button>
+              <button type="button" id="btnFetchProxies" class="btn btn-sm btn-primary">Подтянуть прокси + проверить</button>
               <button type="button" id="btnCheckProxies" class="btn btn-sm">Проверить текущие прокси</button>
             </div>
 
@@ -1264,7 +1304,7 @@
         <div class="banner banner-info" role="note">
           <span class="banner-icon">i</span>
           <div>
-            <strong>4-этапная fail-closed проверка:</strong> <span class="mono">Fragment → t.me → t.me/s/ → TON NFT</span> (все этапы строго через прокси + Kill Switch; при ошибке любого этапа имя не попадает в <span class="mono">AVAILABLE</span>). Скрытый резерв и кулдаун можно окончательно подтвердить только в самом Telegram.
+            <strong>4-этапная fail-closed проверка:</strong> <span class="mono">Fragment → t.me → t.me/s/ → TON NFT</span> + фильтр системного резерва Telegram (<span class="mono">@admin</span>, <span class="mono">@support</span> и др.), все этапы строго через прокси + Kill Switch. Скрытый кулдаун и непубличный резерв можно окончательно подтвердить только в самом Telegram.
           </div>
         </div>
 
@@ -1419,6 +1459,10 @@
       checking: false,
       checked: 0,
       check_total: 0,
+      target_alive: 0,
+      avg_latency_ms: 0,
+      best_latency_ms: 0,
+      protocols: {},
       sample: []
     };
   }
@@ -1741,10 +1785,44 @@
     const alive = Number(ps.alive) || 0;
     const total = Number(ps.total) || 0;
     const quarantined = Number(ps.quarantined) || 0;
+    const targetAlive = Number(ps.target_alive) || 0;
+    const bestLat = Number(ps.best_latency_ms) || 0;
+    const avgLat = Number(ps.avg_latency_ms) || 0;
 
     const badge = $('proxyLiveBadge');
     badge.textContent = 'Живых: ' + alive + ' / ' + total + ' (карантин: ' + quarantined + ')';
-    badge.className = 'pill pill-mono ' + (alive > 0 ? 'pill-ok' : total > 0 ? 'pill-warn' : '');
+    const healthyTarget = targetAlive > 0 ? Math.min(50, targetAlive) : 50;
+    const isHealthy = ps.mode === 'custom'
+      ? (alive > 0 && alive === total)
+      : (alive >= healthyTarget);
+    badge.className = 'pill pill-mono ' + (isHealthy ? 'pill-ok' : alive > 0 ? 'pill-info' : total > 0 ? 'pill-warn' : '');
+
+    const qBar = $('proxyQualityBar');
+    if (qBar) {
+      clearNode(qBar);
+      const protocols = (ps.protocols && typeof ps.protocols === 'object') ? ps.protocols : {};
+      const order = ['socks5', 'https', 'socks4', 'http'];
+      let hasChips = false;
+      for (const scheme of order) {
+        const cnt = Number(protocols[scheme]) || 0;
+        if (cnt > 0) {
+          hasChips = true;
+          qBar.appendChild(el('span', {
+            className: 'proxy-q-chip' + (scheme === 'socks5' || scheme === 'https' ? ' proxy-q-chip-ok' : ''),
+            text: scheme.toUpperCase() + ': ' + cnt
+          }));
+        }
+      }
+      if (bestLat > 0) {
+        hasChips = true;
+        qBar.appendChild(el('span', { className: 'proxy-q-chip', text: 'мин: ' + bestLat + ' мс' }));
+      }
+      if (avgLat > 0) {
+        hasChips = true;
+        qBar.appendChild(el('span', { className: 'proxy-q-chip', text: 'средн: ' + avgLat + ' мс' }));
+      }
+      qBar.classList.toggle('hidden', !hasChips);
+    }
 
     const checking = Boolean(ps.checking);
     const progWrap = $('proxyCheckProgress');
@@ -1752,9 +1830,12 @@
     if (checking) {
       const checked = Number(ps.checked) || 0;
       const checkTotal = Number(ps.check_total) || 0;
-      const pct = checkTotal > 0 ? Math.min(100, Math.round((checked / checkTotal) * 100)) : 0;
+      const pctByChecked = checkTotal > 0 ? Math.min(100, Math.round((checked / checkTotal) * 100)) : 0;
+      const pctByTarget = targetAlive > 0 ? Math.min(100, Math.round((alive / targetAlive) * 100)) : 0;
+      const pct = Math.max(pctByChecked, pctByTarget);
       $('proxyProgressFill').style.width = pct + '%';
-      $('proxyProgressText').textContent = 'Проверка прокси: ' + checked + ' / ' + checkTotal;
+      const targetSuffix = targetAlive > 0 ? (' · живых: ' + alive + ' / цель ' + targetAlive) : (' · живых: ' + alive);
+      $('proxyProgressText').textContent = 'Проверка: ' + checked + ' / ' + checkTotal + targetSuffix;
       $('proxyProgressPct').textContent = pct + '%';
     }
 
@@ -1890,6 +1971,8 @@
     const baseDetails = r.details ? String(r.details) : '—';
     const baseDetailsLower = baseDetails.toLowerCase();
     const isFourStageVerified = status === 'AVAILABLE' && baseDetailsLower.includes('4 этапа');
+    const isReservedHandle = status === 'BLOCKED' &&
+      (baseDetailsLower.includes('(reserved)') || baseDetailsLower.includes('зарезервированный системный юзернейм'));
 
     const statusCellChildren = [el('span', { className: 'status-badge st-' + status, text: status })];
     if (isFourStageVerified) {
@@ -1897,6 +1980,13 @@
         className: 'badge-verified',
         title: 'Пройдены все 4 этапа проверки (Fragment → t.me → t.me/s/ → TON NFT)',
         text: '4/4'
+      }));
+    }
+    if (isReservedHandle) {
+      statusCellChildren.push(el('span', {
+        className: 'badge-reserved',
+        title: 'Системный зарезервированный юзернейм Telegram',
+        text: 'RESERVED'
       }));
     }
 
@@ -2305,9 +2395,11 @@
   }
 
   async function handleFetchProxies() {
-    const limit = clampInt($('proxyCheckLimit').value, 1, 300, 150);
+    const limit = clampInt($('proxyCheckLimit').value, 1, 20000, 12000);
+    const targetAlive = clampInt($('proxyTargetAlive').value, 1, 300, 60);
     const timeoutMS = clampInt($('proxyCheckTimeout').value, 1000, 30000, 5000);
     $('proxyCheckLimit').value = String(limit);
+    $('proxyTargetAlive').value = String(targetAlive);
     $('proxyCheckTimeout').value = String(timeoutMS);
 
     state.proxyBusy = true;
@@ -2316,6 +2408,7 @@
       const data = await apiPostJSON('/api/proxies/fetch', {
         health_check: true,
         limit,
+        target_alive: targetAlive,
         timeout_ms: timeoutMS
       });
       if (data && data.proxy_stats) {
@@ -2323,9 +2416,9 @@
       }
       const fetched = Number(data && data.fetched) || 0;
       const alive = Number(state.proxyStats && state.proxyStats.alive) || 0;
-      toast('GitHub прокси: загружено ' + fetched + ', живых ' + alive, alive > 0 ? 'ok' : 'warn');
+      toast('Публичные прокси: загружено ' + fetched + ', живых ' + alive + ' (цель ' + targetAlive + ')', alive >= Math.min(50, targetAlive) ? 'ok' : alive > 0 ? 'info' : 'warn');
     } catch (err) {
-      toast('Ошибка загрузки/проверки GitHub прокси: ' + err.message, 'err');
+      toast('Ошибка загрузки/проверки прокси: ' + err.message, 'err');
     } finally {
       state.proxyBusy = false;
       renderProxyStats();
@@ -2333,21 +2426,27 @@
   }
 
   async function handleCheckProxies() {
-    const limit = clampInt($('proxyCheckLimit').value, 1, 300, 150);
+    const limit = clampInt($('proxyCheckLimit').value, 1, 20000, 12000);
+    const targetAlive = clampInt($('proxyTargetAlive').value, 1, 300, 60);
     const timeoutMS = clampInt($('proxyCheckTimeout').value, 1000, 30000, 5000);
     $('proxyCheckLimit').value = String(limit);
+    $('proxyTargetAlive').value = String(targetAlive);
     $('proxyCheckTimeout').value = String(timeoutMS);
 
     state.proxyBusy = true;
     renderProxyStats();
     try {
-      const data = await apiPostJSON('/api/proxies/check', { limit, timeout_ms: timeoutMS });
+      const data = await apiPostJSON('/api/proxies/check', {
+        limit,
+        target_alive: targetAlive,
+        timeout_ms: timeoutMS
+      });
       if (data && data.proxy_stats) {
         state.proxyStats = data.proxy_stats;
       }
       const alive = Number(state.proxyStats && state.proxyStats.alive) || 0;
       const total = Number(state.proxyStats && state.proxyStats.total) || 0;
-      toast('Проверка завершена: живых ' + alive + ' / ' + total, alive > 0 ? 'ok' : 'warn');
+      toast('Проверка завершена: живых ' + alive + ' / ' + total, alive >= Math.min(50, targetAlive) ? 'ok' : alive > 0 ? 'info' : 'warn');
     } catch (err) {
       toast('Ошибка проверки прокси: ' + err.message, 'err');
     } finally {

@@ -103,7 +103,19 @@ func TestParseListDefaultSchemeSwitching(t *testing.T) {
 		}
 	}
 
-	// Unrecognized defaultScheme falls back to http.
+	// Supported schemes normalize accurately; unrecognized falls back to http.
+	for _, tc := range []struct{ in, want string }{
+		{"http", "http"},
+		{"HTTPS", "https"},
+		{"socks4", "socks4"},
+		{"SOCKS5", "socks5"},
+		{"ftp", "http"},
+		{"", "http"},
+	} {
+		if got := NormalizeDefaultScheme(tc.in); got != tc.want {
+			t.Errorf("NormalizeDefaultScheme(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
 	entries, _, _ = ParseList("1.2.3.4:8080", "ftp")
 	if len(entries) != 1 || entries[0].Scheme != "http" {
 		t.Fatalf("expected fallback to http, got %+v", entries)
@@ -632,6 +644,196 @@ func TestHealthCheckFactoryErrorMarksDead(t *testing.T) {
 	stats := mgr.HealthCheck(context.Background(), "http://127.0.0.1:1", 10, time.Second, nil)
 	if stats.Alive != 0 {
 		t.Fatalf("expected 0 alive when factory fails, got %d", stats.Alive)
+	}
+}
+
+func TestDefaultGitHubURLsDerivedFromSources(t *testing.T) {
+	if len(DefaultProxySources) == 0 || len(DefaultGitHubURLs) != len(DefaultProxySources) {
+		t.Fatalf("DefaultGitHubURLs len=%d != DefaultProxySources len=%d", len(DefaultGitHubURLs), len(DefaultProxySources))
+	}
+	for i, s := range DefaultProxySources {
+		if DefaultGitHubURLs[i] != s.URL {
+			t.Fatalf("mismatch at %d: %q != %q", i, DefaultGitHubURLs[i], s.URL)
+		}
+	}
+}
+
+func TestFetchSourcesPriorityInterleavingAndSchemes(t *testing.T) {
+	tier1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("198.51.100.1:1080\n198.51.100.2:1080\n"))
+	}))
+	defer tier1.Close()
+
+	tier2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("203.0.113.1:8080\n203.0.113.2:8080\n"))
+	}))
+	defer tier2.Close()
+
+	mgr := NewManager(nil)
+	mgr.SetMode(model.ProxyModeGitHub)
+	fetched, rejected, dupes, err := mgr.FetchSources(context.Background(), []ProxySource{
+		{Name: "t2", URL: tier2.URL, DefaultScheme: "http", Priority: 2},
+		{Name: "t1", URL: tier1.URL, DefaultScheme: "socks5", Priority: 1},
+	})
+	if err != nil || fetched != 4 || rejected != 0 || dupes != 0 {
+		t.Fatalf("unexpected fetch: fetched=%d rejected=%d dupes=%d err=%v", fetched, rejected, dupes, err)
+	}
+
+	stats := mgr.Stats()
+	if len(stats.Sample) != 4 {
+		t.Fatalf("expected 4 samples, got %d", len(stats.Sample))
+	}
+	// Tier 1 socks5 entries must appear ahead of Tier 2 http entries.
+	if stats.Sample[0].Scheme != "socks5" || stats.Sample[1].Scheme != "socks5" {
+		t.Fatalf("expected Tier 1 socks5 entries first, got %+v", stats.Sample)
+	}
+	if stats.Sample[2].Scheme != "http" || stats.Sample[3].Scheme != "http" {
+		t.Fatalf("expected Tier 2 http entries after Tier 1, got %+v", stats.Sample)
+	}
+}
+
+func TestHealthCheckWithTargetEarlyCancelAndStats(t *testing.T) {
+	slowStarted := make(chan struct{}, 10)
+	factory := func(proxy *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+		host := proxy.Host
+		return &http.Client{
+			Timeout: timeout,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasPrefix(host, "198.51.100.") {
+					time.Sleep(5 * time.Millisecond)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader("ok")),
+					}, nil
+				}
+				select {
+				case slowStarted <- struct{}{}:
+				default:
+				}
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}),
+		}, nil
+	}
+
+	mgr := NewManager(factory)
+	mgr.SetMode(model.ProxyModeCustom)
+	// 3 fast alive proxies + 5 stalled proxies; targetAlive=2 must cancel stalled probes promptly.
+	mgr.LoadCustom(strings.Join([]string{
+		"socks5://198.51.100.1:1080",
+		"http://198.51.100.2:8080",
+		"socks5://198.51.100.3:1080",
+		"http://203.0.113.1:8080",
+		"http://203.0.113.2:8080",
+		"http://203.0.113.3:8080",
+		"http://203.0.113.4:8080",
+		"http://203.0.113.5:8080",
+	}, "\n"), "http")
+
+	start := time.Now()
+	stats := mgr.HealthCheckWithTarget(context.Background(), []string{"http://127.0.0.1:1"}, 8, 2, 5*time.Second, nil)
+	elapsed := time.Since(start)
+
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected fast early cancellation after targetAlive=2, took %s", elapsed)
+	}
+	if stats.Checking {
+		t.Fatal("expected Checking=false after completion")
+	}
+	if stats.Alive < 2 {
+		t.Fatalf("expected at least 2 alive proxies, got %+v", stats)
+	}
+	if stats.Checked != stats.Alive {
+		t.Fatalf("canceled stalled probes must not increment Checked: checked=%d alive=%d", stats.Checked, stats.Alive)
+	}
+	if stats.TargetAlive != 2 {
+		t.Fatalf("expected TargetAlive=2, got %d", stats.TargetAlive)
+	}
+	if len(stats.Protocols) == 0 {
+		t.Fatalf("expected non-empty Protocols breakdown, got %+v", stats)
+	}
+	if stats.BestLatencyMS <= 0 || stats.AvgLatencyMS < stats.BestLatencyMS {
+		t.Fatalf("unexpected latency stats: best=%d avg=%d", stats.BestLatencyMS, stats.AvgLatencyMS)
+	}
+}
+
+func TestReportFailureHardBanVsTransientThreshold(t *testing.T) {
+	mgr := NewManager(nil)
+	mgr.SetMode(model.ProxyModeCustom)
+	mgr.LoadCustom("http://198.51.100.10:8080\nhttp://198.51.100.11:8080", "http")
+
+	kTransient := "http://198.51.100.10:8080"
+	kHardBan := "http://198.51.100.11:8080"
+
+	// Transient failures require 3 consecutive hits.
+	mgr.ReportFailure(kTransient, false)
+	mgr.ReportFailure(kTransient, false)
+	if mgr.Stats().Quarantined != 0 {
+		t.Fatalf("expected 0 quarantined after 2 transient failures, got %d", mgr.Stats().Quarantined)
+	}
+	mgr.ReportFailure(kTransient, false)
+	if mgr.Stats().Quarantined != 1 {
+		t.Fatalf("expected 1 quarantined after 3 transient failures, got %d", mgr.Stats().Quarantined)
+	}
+
+	// Hard bans quarantine after 2 consecutive hits.
+	mgr.ReportFailure(kHardBan, true)
+	if mgr.Stats().Quarantined != 1 {
+		t.Fatalf("expected 1 quarantined after 1 hard ban, got %d", mgr.Stats().Quarantined)
+	}
+	mgr.ReportFailure(kHardBan, true)
+	if mgr.Stats().Quarantined != 2 {
+		t.Fatalf("expected 2 quarantined after 2 hard bans, got %d", mgr.Stats().Quarantined)
+	}
+}
+
+func TestTargetAliveScopedPerPoolAndStripTrailingTag(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("198.51.100.1:8080:Indonesia\n198.51.100.2:3128:United States\n"))
+	}))
+	defer srv.Close()
+
+	factory := func(proxy *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+		return &http.Client{
+			Timeout: timeout,
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("ok")),
+				}, nil
+			}),
+		}, nil
+	}
+
+	mgr := NewManager(factory)
+	fetched, rejected, _, err := mgr.FetchSources(context.Background(), []ProxySource{
+		{Name: "tagged", URL: srv.URL, DefaultScheme: "http", Priority: 1, StripTrailingTag: true},
+	})
+	if err != nil || fetched != 2 || rejected != 0 {
+		t.Fatalf("expected 2 tagged proxies parsed cleanly, got fetched=%d rejected=%d err=%v", fetched, rejected, err)
+	}
+
+	mgr.SetMode(model.ProxyModeGitHub)
+	ghStats := mgr.HealthCheckWithTarget(context.Background(), []string{"http://127.0.0.1:1"}, 10, 60, time.Second, nil)
+	if ghStats.TargetAlive != 60 {
+		t.Fatalf("expected github TargetAlive=60, got %d", ghStats.TargetAlive)
+	}
+
+	// Switching to custom or direct must NEVER leak github's TargetAlive.
+	mgr.SetMode(model.ProxyModeCustom)
+	if cs := mgr.Stats(); cs.TargetAlive != 0 {
+		t.Fatalf("custom pool leaked TargetAlive=%d", cs.TargetAlive)
+	}
+	mgr.SetMode(model.ProxyModeDirect)
+	if ds := mgr.Stats(); ds.TargetAlive != 0 {
+		t.Fatalf("direct mode leaked TargetAlive=%d", ds.TargetAlive)
+	}
+	// Switching back to github retains its pool's TargetAlive.
+	mgr.SetMode(model.ProxyModeGitHub)
+	if gs := mgr.Stats(); gs.TargetAlive != 60 {
+		t.Fatalf("expected github pool TargetAlive=60 preserved, got %d", gs.TargetAlive)
 	}
 }
 

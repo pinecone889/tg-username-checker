@@ -12,9 +12,14 @@ import (
 	"github.com/txsqlgit/tg-username-checker/internal/model"
 )
 
-// NormalizeDefaultScheme normalizes the default proxy scheme to "http" or "socks5".
+// NormalizeDefaultScheme normalizes the default proxy scheme to one of the
+// supported schemes ("http", "https", "socks4", "socks5"), falling back to "http".
 func NormalizeDefaultScheme(scheme string) string {
 	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "https":
+		return "https"
+	case "socks4":
+		return "socks4"
 	case "socks5":
 		return "socks5"
 	default:

@@ -88,6 +88,7 @@ func CheckFragmentNFT(ctx context.Context, client *http.Client, nftBaseURL, user
 		return "", "", 0, errors.New(sanitizeError(err))
 	}
 	setBrowserHeaders(req)
+	req.Header.Set("Accept", "application/json, */*;q=0.8")
 
 	resp, err := client.Do(req)
 	if err != nil {

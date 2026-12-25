@@ -25,8 +25,9 @@ var (
 	reTmeDesc        = regexp.MustCompile(`(?is)<div\b[^>]*class\s*=\s*["'][^"']*\btgme_page_description\b[^"']*["'][^>]*>(.*?)</div>`)
 	reMetaTag        = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
 	reAttrProp         = regexp.MustCompile(`(?is)\b(?:property|name)\s*=\s*["']([^"']+)["']`)
-	reAttrContent      = regexp.MustCompile(`(?is)\bcontent\s*=\s*["']([^"']*)["']`)
-	reGenericEmptyDesc = regexp.MustCompile(`(?i)if\s+you\s+have\s+telegram\s*,\s*you\s+can\s+contact\s*@`)
+	reAttrContent          = regexp.MustCompile(`(?is)\bcontent\s*=\s*["']([^"']*)["']`)
+	reGenericEmptyDesc     = regexp.MustCompile(`(?i)if\s+you\s+have\s+telegram\s*,\s*you\s+can\s+contact\s*@`)
+	reGenericContactOgDesc = regexp.MustCompile(`(?i)\byou\s+can\s+contact\s*@`)
 )
 
 // ParseTmeResponse classifies an HTTP response from https://t.me/{username}
@@ -67,8 +68,10 @@ func ParseTmeResponse(httpStatus int, body string, username string) (tmeStatus s
 
 	ogTitle := extractMetaContent(body, "og:title")
 	ogImage := extractMetaContent(body, "og:image")
+	ogDesc := extractMetaContent(body, "og:description")
 	lowerOgTitle := strings.ToLower(ogTitle)
 	lowerOgImage := strings.ToLower(ogImage)
+	lowerOgDesc := strings.ToLower(strings.TrimSpace(ogDesc))
 
 	isHomepageTitle := strings.Contains(lowerOgTitle, "telegram") && strings.Contains(lowerOgTitle, "a new era of messaging")
 	isGenericOgTitle := ogTitle == "" ||
@@ -77,6 +80,13 @@ func ParseTmeResponse(httpStatus int, body string, username string) (tmeStatus s
 		strings.EqualFold(ogTitle, "Telegram: Contact @")
 	isCustomOgImage := ogImage != "" &&
 		!strings.Contains(lowerOgImage, "telegram.org/img/t_logo")
+	isGenericOgDesc := ogDesc == "" ||
+		reGenericEmptyDesc.MatchString(ogDesc) ||
+		reGenericContactOgDesc.MatchString(ogDesc) ||
+		strings.Contains(lowerOgDesc, "fast. secure. powerful") ||
+		strings.Contains(lowerOgDesc, "cloud-based mobile and desktop messaging") ||
+		strings.Contains(lowerOgDesc, "a new era of messaging") ||
+		strings.Contains(lowerOgDesc, "pure instant messaging")
 
 	isGenericEmptyDesc := reGenericEmptyDesc.MatchString(desc)
 	hasProfileDOM := title != "" || extra != "" || hasPhoto || hasVerified || additional != "" || hasContextClass
@@ -88,9 +98,9 @@ func ParseTmeResponse(httpStatus int, body string, username string) (tmeStatus s
 	}
 
 	// Any active profile signal proves the username is occupied on Telegram.
-	// Meta-only signals (og:title/og:image) require Telegram markup so captive
-	// portals and ISP block pages fail closed as UNKNOWN instead of TAKEN.
-	if hasProfileDOM || (hasTelegramMarkup && (!isGenericOgTitle || isCustomOgImage)) || (desc != "" && !isGenericEmptyDesc) {
+	// Meta-only signals (og:title/og:image/og:description) require Telegram markup so
+	// captive portals and ISP block pages fail closed as UNKNOWN instead of TAKEN.
+	if hasProfileDOM || (hasTelegramMarkup && (!isGenericOgTitle || isCustomOgImage || !isGenericOgDesc)) || (desc != "" && !isGenericEmptyDesc) {
 		var parts []string
 		if title != "" {
 			parts = append(parts, title)
@@ -106,6 +116,9 @@ func ParseTmeResponse(httpStatus int, body string, username string) (tmeStatus s
 		}
 		if len(parts) == 0 && desc != "" && !isGenericEmptyDesc {
 			parts = append(parts, desc)
+		}
+		if len(parts) == 0 && hasTelegramMarkup && !isGenericOgDesc {
+			parts = append(parts, ogDesc)
 		}
 		if len(parts) == 0 && (hasPhoto || isCustomOgImage) {
 			if normalizedUser != "" {

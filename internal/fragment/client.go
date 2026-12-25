@@ -100,7 +100,13 @@ func NewHTTPClient(proxyEntry *model.ProxyEntry, timeout time.Duration) (*http.C
 			return nil, errors.New("invalid proxy host or port")
 		}
 		hostPort := net.JoinHostPort(host, strconv.Itoa(proxyEntry.Port))
-		ks := newKillSwitchDialer(hostPort, timeout)
+		// Fail dead proxy TCP sockets promptly while preserving the full
+		// caller timeout for TLS handshake and HTTP response reads.
+		dialTimeout := timeout
+		if dialTimeout > 3*time.Second {
+			dialTimeout = 3 * time.Second
+		}
+		ks := newKillSwitchDialer(hostPort, dialTimeout)
 
 		switch scheme {
 		case "http", "https":
@@ -242,7 +248,7 @@ func CheckUsernameDeep(ctx context.Context, client *http.Client, fragmentBaseURL
 		return res
 	}
 	if tmeBaseURL == "" && nftBaseURL == "" {
-		return res
+		return finalizeAvailable(res, "", isFourChar)
 	}
 
 	// Stage 2: t.me/{username}
@@ -329,15 +335,11 @@ func CheckUsernameDeep(ctx context.Context, client *http.Client, fragmentBaseURL
 			res.Details = "Коллекционный TON NFT на Fragment (подтверждено nft.fragment.com)"
 			return res
 		case "ABSENT":
+			details := "Fragment: не выставлен • TON NFT: не выпущен — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
 			if tmeBaseURL != "" {
-				res.Details = "Проверено 4 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • TON NFT: не выпущен) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
-			} else {
-				res.Details = "Fragment: не выставлен • TON NFT: не выпущен — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+				details = "Проверено 4 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • TON NFT: не выпущен) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
 			}
-			if isFourChar {
-				res.Details += fourCharAuctionSuffix
-			}
-			return res
+			return finalizeAvailable(res, details, isFourChar)
 		default:
 			if httpCode != 0 {
 				res.HTTPStatus = httpCode
@@ -347,8 +349,23 @@ func CheckUsernameDeep(ctx context.Context, client *http.Client, fragmentBaseURL
 		}
 	}
 
-	res.Details = "Проверено 3 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
-	if isFourChar {
+	return finalizeAvailable(
+		res,
+		"Проверено 3 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)",
+		isFourChar,
+	)
+}
+
+func finalizeAvailable(res model.CheckResult, details string, isFourChar bool) model.CheckResult {
+	if IsReservedTelegramUsername(res.Username) {
+		res.Status = model.StatusBlocked
+		res.Details = reservedTelegramDetails
+		return res
+	}
+	if details != "" {
+		res.Details = details
+	}
+	if isFourChar && !strings.Contains(res.Details, fourCharAuctionSuffix) {
 		res.Details += fourCharAuctionSuffix
 	}
 	return res

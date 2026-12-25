@@ -1161,3 +1161,53 @@ func TestEngineKillSwitchAcrossAllFourStages(t *testing.T) {
 		t.Fatalf("DIRECT LEAK: frag=%d tme=%d chan=%d nft=%d", fragHits.Load(), tmeHits.Load(), chanHits.Load(), nftHits.Load())
 	}
 }
+
+func TestEngineReservedHandleNoRetryNoQuarantine(t *testing.T) {
+	store, exporter, mgr := newTestEnv(t)
+	mgr.SetMode(model.ProxyModeCustom)
+	mgr.LoadCustom("http://198.51.100.77:8080", "http")
+
+	var fragCalls atomic.Int32
+	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fragCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(availHTML("admin")))
+	}))
+	defer fragSrv.Close()
+
+	tmeSrv := newMockTmeServer(t, nil)
+	nftSrv := newMockNFTServer(t, nil)
+
+	eng := NewEngine(Options{
+		Store:          store,
+		Exporter:       exporter,
+		ProxyMgr:       mgr,
+		BaseURL:        fragSrv.URL,
+		TmeBaseURL:     tmeSrv.URL,
+		NFTBaseURL:     nftSrv.URL,
+		RetryBaseDelay: 5 * time.Millisecond,
+		ClientFactory: func(p *model.ProxyEntry, timeout time.Duration) (*http.Client, error) {
+			return &http.Client{Timeout: timeout}, nil
+		},
+	})
+
+	if _, _, _, err := eng.Start(model.ScanConfig{
+		Usernames:   []string{"admin"},
+		Concurrency: 1,
+		MaxRetries:  3,
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitForIdle(t, eng, 5*time.Second)
+
+	if fragCalls.Load() != 1 {
+		t.Fatalf("reserved handle must not retry; expected 1 call, got %d", fragCalls.Load())
+	}
+	res, err := store.GetByUsername(context.Background(), "admin")
+	if err != nil || res == nil || res.Status != model.StatusBlocked || !fragment.IsTelegramReservedDetails(res.Details) {
+		t.Fatalf("expected BLOCKED (reserved) for admin, got %+v (err=%v)", res, err)
+	}
+	if ps := mgr.Stats(); ps.Quarantined != 0 {
+		t.Fatalf("reserved handle must not quarantine healthy proxy, got %+v", ps)
+	}
+}

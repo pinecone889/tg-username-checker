@@ -20,13 +20,14 @@ import (
 )
 
 const (
-	defaultConcurrency    = 3
-	maxConcurrency        = 30
-	defaultRequestTimeout = 15 * time.Second
-	defaultRetryBaseDelay = 1 * time.Second
-	defaultExportInterval = 500 * time.Millisecond
-	maxBackoffShift       = 6
-	killSwitchLogMsg      = "Kill Switch сработал: активных прокси не осталось — сканирование остановлено, основной IP не использовался"
+	defaultConcurrency      = 3
+	maxConcurrency          = 30
+	defaultRequestTimeout   = 15 * time.Second
+	defaultRetryBaseDelay   = 1 * time.Second
+	defaultExportInterval   = 500 * time.Millisecond
+	proxyStatsEmitInterval  = 250 * time.Millisecond
+	maxBackoffShift         = 6
+	killSwitchLogMsg        = "Kill Switch сработал: активных прокси не осталось — сканирование остановлено, основной IP не использовался"
 )
 
 var (
@@ -210,8 +211,11 @@ type Engine struct {
 	cancel            context.CancelFunc
 	queue             *jobQueue
 	done              chan struct{}
-	killSwitchTripped bool
-	lastExportAt      time.Time
+	killSwitchTripped  bool
+	lastExportAt       time.Time
+	lastProxyEmitAt    time.Time
+	lastProxyAlive     int
+	lastProxyQuarantin int
 }
 
 // NewEngine constructs a scanner Engine with safe defaults.
@@ -771,7 +775,7 @@ func (e *Engine) executeCheck(
 		} else {
 			e.proxyMgr.ReportSuccess(proxyKey, res.LatencyMS)
 		}
-		e.emitProxyStats(e.proxyMgr.Stats())
+		e.maybeEmitProxyStats(e.proxyMgr.Stats())
 	}
 
 	return res, retryable, false
@@ -1015,7 +1019,7 @@ func isRetryableStatus(res model.CheckResult) bool {
 	case model.StatusRateLimited, model.StatusError:
 		return true
 	case model.StatusBlocked:
-		return !fragment.IsFragmentBannedDetails(res.Details)
+		return !fragment.IsNonRetryableBlockedDetails(res.Details)
 	default:
 		return false
 	}
@@ -1035,6 +1039,23 @@ func (e *Engine) emitProxyStats(stats model.ProxyStats) {
 	if e.callbacks.OnProxyStats != nil {
 		e.callbacks.OnProxyStats(stats)
 	}
+}
+func (e *Engine) maybeEmitProxyStats(stats model.ProxyStats) {
+	if e.callbacks.OnProxyStats == nil {
+		return
+	}
+	e.mu.Lock()
+	changed := stats.Alive != e.lastProxyAlive || stats.Quarantined != e.lastProxyQuarantin
+	due := e.lastProxyEmitAt.IsZero() || time.Since(e.lastProxyEmitAt) >= proxyStatsEmitInterval
+	if changed || due {
+		e.lastProxyAlive = stats.Alive
+		e.lastProxyQuarantin = stats.Quarantined
+		e.lastProxyEmitAt = time.Now()
+		e.mu.Unlock()
+		e.callbacks.OnProxyStats(stats)
+		return
+	}
+	e.mu.Unlock()
 }
 func (e *Engine) emitLog(level, msg string) {
 	if e.callbacks.OnLog != nil {
