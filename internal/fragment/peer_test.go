@@ -47,6 +47,14 @@ func TestParseFragmentPeerResponse(t *testing.T) {
 			wantSub:    "канал/бот/группа",
 		},
 		{
+			name:       "gift-restricted user html-escaped error maps to TAKEN",
+			status:     200,
+			username:   "notoscam",
+			body:       `{"error":"You can&#39;t gift Telegram Stars to this account at this moment."}`,
+			wantStatus: "TAKEN",
+			wantSub:    "ограниченными подарками",
+		},
+		{
 			name:       "no telegram users found",
 			status:     200,
 			username:   "zqxwvk94821m",
@@ -228,8 +236,8 @@ func TestCheckFragmentPeerBootstrapRefreshAndNoRedirectCookieLeak(t *testing.T) 
 	}
 }
 
-func TestCheckUsernameDeepWithPeer_FiveStagesAndSuffixes(t *testing.T) {
-	var directHits, proxyPeerHits atomic.Int64
+func TestCheckUsernameDeepWithPeer_SevenStagesAndSuffixes(t *testing.T) {
+	var directHits, proxyPeerHits, offerCallsOn4Char atomic.Int64
 	var leakedCookies atomic.Int64
 
 	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -249,15 +257,51 @@ func TestCheckUsernameDeepWithPeer_FiveStagesAndSuffixes(t *testing.T) {
 				return
 			}
 			_ = r.ParseForm()
-			switch r.FormValue("query") {
-			case "silentuser1":
-				_, _ = w.Write([]byte(`{"ok":true,"found":{"name":"Silent User","recipient":"r1"}}`))
-			case "silentchan1":
-				_, _ = w.Write([]byte(`{"error":"Please enter a username assigned to a user."}`))
-			case "peer429":
-				w.WriteHeader(http.StatusTooManyRequests)
+			method := r.FormValue("method")
+			switch method {
+			case "searchStarsRecipient":
+				switch r.FormValue("query") {
+				case "silentuser1":
+					_, _ = w.Write([]byte(`{"ok":true,"found":{"name":"Silent User","recipient":"r1"}}`))
+				case "silentchan1":
+					_, _ = w.Write([]byte(`{"error":"Please enter a username assigned to a user."}`))
+				case "notoscam1":
+					_, _ = w.Write([]byte(`{"error":"You can&#39;t gift Telegram Stars to this account at this moment."}`))
+				case "peer429":
+					w.WriteHeader(http.StatusTooManyRequests)
+				default:
+					_, _ = w.Write([]byte(`{"error":"No Telegram users found."}`))
+				}
+			case "getOwnersHistory":
+				switch r.FormValue("username") {
+				case "histnft1":
+					_, _ = w.Write([]byte(`{"ok":true,"body":"<tr><td>Transferred</td></tr>"}`))
+				case "sliceghost":
+					_, _ = w.Write([]byte(`{"error":"Auction invalid"}`))
+				case "stage6cf":
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`<div class="cf-turnstile"></div>`))
+				default:
+					_, _ = w.Write([]byte(`{"error":"Auction not found"}`))
+				}
+			case "initOfferRequest":
+				u := r.FormValue("username")
+				if len(u) == 4 {
+					offerCallsOn4Char.Add(1)
+				}
+				switch u {
+				case "offertaken":
+					_, _ = w.Write([]byte(`{"req_id":"req123","min_fee":"1"}`))
+				case "cloudghost":
+					_, _ = w.Write([]byte(`{"error":"Username invalid"}`))
+				case "stage7cf":
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`forbidden`))
+				default:
+					_, _ = w.Write([]byte(`{"error":"You can&#39;t make an offer for this username at the moment."}`))
+				}
 			default:
-				_, _ = w.Write([]byte(`{"error":"No Telegram users found."}`))
+				w.WriteHeader(http.StatusBadRequest)
 			}
 			return
 		default:
@@ -337,38 +381,65 @@ func TestCheckUsernameDeepWithPeer_FiveStagesAndSuffixes(t *testing.T) {
 
 	sess := &PeerSession{}
 
-	// 1. Stage 5 catches silent user hidden as Unavailable.
+	// 1. Stage 5 catches silent user, channel/bot, and gift-restricted user (notoscam1).
 	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "silentuser1", false); r.Status != model.StatusTaken || !strings.Contains(r.Details, "Silent User") {
 		t.Fatalf("silentuser1 -> %+v", r)
 	}
-	// 2. Stage 5 catches silent channel/bot/group.
 	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "silentchan1", false); r.Status != model.StatusTaken || !strings.Contains(r.Details, "канал/бот/группа") {
 		t.Fatalf("silentchan1 -> %+v", r)
 	}
-	// 3. Stage 5 429 fails closed as RATE_LIMITED.
+	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "notoscam1", false); r.Status != model.StatusTaken || !strings.Contains(r.Details, "ограниченными подарками") {
+		t.Fatalf("notoscam1 -> %+v", r)
+	}
 	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "peer429", false); r.Status != model.StatusRateLimited || !strings.Contains(r.Details, "Stage 5") {
 		t.Fatalf("peer429 -> %+v", r)
 	}
-	// 4. All 5 stages pass -> AVAILABLE with "Проверено 5 этапов".
-	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "zqxwvk94821m", false); r.Status != model.StatusAvailable || !strings.Contains(r.Details, "Проверено 5 этапов") {
+
+	// 2. Stage 6 catches historical NFT (SOLD), Auction invalid (non-retryable BLOCKED), and CF 403 (retryable BLOCKED).
+	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "histnft1", false); r.Status != model.StatusSold || !strings.Contains(r.Details, "Stage 6") {
+		t.Fatalf("histnft1 -> %+v", r)
+	}
+	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "sliceghost", false); r.Status != model.StatusBlocked || !IsFragmentOracleBlockedDetails(r.Details) || !IsNonRetryableBlockedDetails(r.Details) {
+		t.Fatalf("sliceghost -> %+v", r)
+	}
+	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "stage6cf", false); r.Status != model.StatusBlocked || IsNonRetryableBlockedDetails(r.Details) {
+		t.Fatalf("stage6cf must remain retryable BLOCKED, got %+v", r)
+	}
+
+	// 3. Stage 7 catches offer-eligible TAKEN, Username invalid (non-retryable BLOCKED), and 403 (retryable BLOCKED).
+	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "offertaken", false); r.Status != model.StatusTaken || !strings.Contains(r.Details, "оффер") {
+		t.Fatalf("offertaken -> %+v", r)
+	}
+	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "cloudghost", false); r.Status != model.StatusBlocked || !IsFragmentOracleBlockedDetails(r.Details) || !IsNonRetryableBlockedDetails(r.Details) {
+		t.Fatalf("cloudghost -> %+v", r)
+	}
+	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "stage7cf", false); r.Status != model.StatusBlocked || IsNonRetryableBlockedDetails(r.Details) {
+		t.Fatalf("stage7cf must remain retryable BLOCKED, got %+v", r)
+	}
+
+	// 4. All 7 stages pass -> AVAILABLE with "Проверено 7 этапов".
+	if r := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "zqxwvk94821m", false); r.Status != model.StatusAvailable || !strings.Contains(r.Details, "Проверено 7 этапов") {
 		t.Fatalf("zqxwvk94821m -> %+v", r)
 	}
-	// 5. data-later="1" Coming soon warning preserved once through all 5 stages.
+	// 5. data-later="1" maps directly to AUCTION (Coming soon) at Stage 1.
 	rLater := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "latername1", false)
-	if rLater.Status != model.StatusAvailable || strings.Count(rLater.Details, comingSoonSuffix) != 1 {
-		t.Fatalf("latername1 -> %+v", rLater)
+	if rLater.Status != model.StatusAuction || !strings.Contains(rLater.Details, "Coming soon") {
+		t.Fatalf("latername1 -> %+v, want AUCTION (Coming soon)", rLater)
 	}
-	// 6. 5+-char *bot handle gets bot-only registration warning; 4-char does not.
+	// 6. 5+-char *bot handle gets bot-only registration warning; 4-char skips Stage 7 -> 6 stages + 4-char note.
 	rBot := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "mycoolbot", false)
-	if rBot.Status != model.StatusAvailable || !strings.Contains(rBot.Details, "@BotFather") || strings.Count(rBot.Details, botOnlySuffix) != 1 {
+	if rBot.Status != model.StatusAvailable || !strings.Contains(rBot.Details, "Проверено 7 этапов") || !strings.Contains(rBot.Details, "@BotFather") || strings.Count(rBot.Details, botOnlySuffix) != 1 {
 		t.Fatalf("mycoolbot -> %+v", rBot)
 	}
 	rFourBot := CheckUsernameDeepWithPeer(context.Background(), client, sess, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, "abot", true)
-	if rFourBot.Status != model.StatusAvailable || strings.Contains(rFourBot.Details, "@BotFather") || !strings.Contains(rFourBot.Details, "Только аукцион") {
+	if rFourBot.Status != model.StatusAvailable || !strings.Contains(rFourBot.Details, "Проверено 6 этапов") || strings.Contains(rFourBot.Details, "@BotFather") || !strings.Contains(rFourBot.Details, "Только аукцион") {
 		t.Fatalf("4-char abot -> %+v", rFourBot)
 	}
-	// 7. Expanded official reserved routes fail closed as BLOCKED (reserved).
-	for _, resName := range []string{"addstickers", "joinchat", "setlanguage", "socks", "terms", "passport"} {
+	if offerCallsOn4Char.Load() != 0 {
+		t.Fatalf("Stage 7 initOfferRequest must NEVER be called for 4-char handles, got %d calls", offerCallsOn4Char.Load())
+	}
+	// 7. Expanded official reserved routes (including newly added 7) fail closed as BLOCKED (reserved).
+	for _, resName := range []string{"addemoji", "addstickers", "boost", "invoice", "joinchat", "proxy", "setlanguage", "socks", "terms", "passport"} {
 		rRes := CheckUsernameDeepWithPeer(context.Background(), client, nil, fragSrv.URL, tmeSrv.URL, nftSrv.URL, fragSrv.URL, resName, false)
 		if rRes.Status != model.StatusBlocked || !IsTelegramReservedDetails(rRes.Details) {
 			t.Fatalf("reserved %q -> %+v", resName, rRes)
@@ -382,6 +453,6 @@ func TestCheckUsernameDeepWithPeer_FiveStagesAndSuffixes(t *testing.T) {
 		t.Fatalf("COOKIE LEAK: %d non-peer requests received a Cookie header", leakedCookies.Load())
 	}
 	if proxyPeerHits.Load() == 0 {
-		t.Fatal("expected Stage 5 peer requests to route via proxy")
+		t.Fatal("expected Stage 5-7 peer/oracle requests to route via proxy")
 	}
 }

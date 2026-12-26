@@ -1212,12 +1212,12 @@ func TestEngineReservedHandleNoRetryNoQuarantine(t *testing.T) {
 	}
 }
 
-func TestEngineStage5PeerLookupPerProxySession(t *testing.T) {
+func TestEngineStage5To7OraclePerProxySession(t *testing.T) {
 	store, exporter, mgr := newTestEnv(t)
 	mgr.SetMode(model.ProxyModeCustom)
 	mgr.LoadCustom("http://198.51.100.88:8080", "http")
 
-	var bootHits atomic.Int32
+	var bootHits, sliceHits, cloudHits atomic.Int32
 	fragSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/stars/buy":
@@ -1230,11 +1230,30 @@ func TestEngineStage5PeerLookupPerProxySession(t *testing.T) {
 				return
 			}
 			_ = r.ParseForm()
-			if r.FormValue("query") == "hiddenuser1" {
-				_, _ = w.Write([]byte(`{"ok":true,"found":{"name":"Hidden User","recipient":"r1"}}`))
-				return
+			switch r.FormValue("method") {
+			case "searchStarsRecipient":
+				if r.FormValue("query") == "hiddenuser1" {
+					_, _ = w.Write([]byte(`{"ok":true,"found":{"name":"Hidden User","recipient":"r1"}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"error":"No Telegram users found."}`))
+			case "getOwnersHistory":
+				if r.FormValue("username") == "sliceghost1" {
+					sliceHits.Add(1)
+					_, _ = w.Write([]byte(`{"error":"Auction invalid"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"error":"Auction not found"}`))
+			case "initOfferRequest":
+				if r.FormValue("username") == "cloudghost1" {
+					cloudHits.Add(1)
+					_, _ = w.Write([]byte(`{"error":"Username invalid"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"error":"You can&#39;t make an offer for this username at the moment."}`))
+			default:
+				w.WriteHeader(http.StatusBadRequest)
 			}
-			_, _ = w.Write([]byte(`{"error":"No Telegram users found."}`))
 		default:
 			u := strings.TrimPrefix(r.URL.Path, "/username/")
 			_, _ = w.Write([]byte(availHTML(u)))
@@ -1260,9 +1279,9 @@ func TestEngineStage5PeerLookupPerProxySession(t *testing.T) {
 	})
 
 	if _, _, _, err := eng.Start(model.ScanConfig{
-		Usernames:   []string{"hiddenuser1", "trulyfree99"},
+		Usernames:   []string{"hiddenuser1", "sliceghost1", "cloudghost1", "trulyfree99"},
 		Concurrency: 1,
-		MaxRetries:  1,
+		MaxRetries:  2,
 	}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -1272,11 +1291,25 @@ func TestEngineStage5PeerLookupPerProxySession(t *testing.T) {
 	if err != nil || rHidden == nil || rHidden.Status != model.StatusTaken || !strings.Contains(rHidden.Details, "Hidden User") {
 		t.Fatalf("expected TAKEN via Stage 5 for hiddenuser1, got %+v (err=%v)", rHidden, err)
 	}
+	rSlice, err := store.GetByUsername(context.Background(), "sliceghost1")
+	if err != nil || rSlice == nil || rSlice.Status != model.StatusBlocked || !fragment.IsFragmentOracleBlockedDetails(rSlice.Details) {
+		t.Fatalf("expected BLOCKED (Stage 6 oracle) for sliceghost1, got %+v (err=%v)", rSlice, err)
+	}
+	rCloud, err := store.GetByUsername(context.Background(), "cloudghost1")
+	if err != nil || rCloud == nil || rCloud.Status != model.StatusBlocked || !fragment.IsFragmentOracleBlockedDetails(rCloud.Details) {
+		t.Fatalf("expected BLOCKED (Stage 7 oracle) for cloudghost1, got %+v (err=%v)", rCloud, err)
+	}
 	rFree, err := store.GetByUsername(context.Background(), "trulyfree99")
-	if err != nil || rFree == nil || rFree.Status != model.StatusAvailable || !strings.Contains(rFree.Details, "Проверено 5 этапов") {
-		t.Fatalf("expected AVAILABLE (5 stages) for trulyfree99, got %+v (err=%v)", rFree, err)
+	if err != nil || rFree == nil || rFree.Status != model.StatusAvailable || !strings.Contains(rFree.Details, "Проверено 7 этапов") {
+		t.Fatalf("expected AVAILABLE (7 stages) for trulyfree99, got %+v (err=%v)", rFree, err)
+	}
+	if sliceHits.Load() != 1 || cloudHits.Load() != 1 {
+		t.Fatalf("Stage 6/7 oracle blocks must not retry: sliceHits=%d cloudHits=%d", sliceHits.Load(), cloudHits.Load())
+	}
+	if ps := mgr.Stats(); ps.Quarantined != 0 {
+		t.Fatalf("Stage 6/7 oracle blocks must not quarantine healthy proxy, got %+v", ps)
 	}
 	if bootHits.Load() != 1 {
-		t.Fatalf("expected single cached PeerSession bootstrap across both usernames on same proxy, got %d", bootHits.Load())
+		t.Fatalf("expected single cached PeerSession bootstrap across all 4 usernames on same proxy, got %d", bootHits.Load())
 	}
 }

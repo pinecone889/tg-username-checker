@@ -11,11 +11,16 @@ const reservedTelegramDetails = "Зарезервированный систем
 var reservedTelegramUsernames = map[string]struct{}{
 	"abuse":         {},
 	"account":       {},
+	"addemoji":      {},
 	"addlist":       {},
 	"addstickers":   {},
+	"addstyle":      {},
+	"addtheme":      {},
 	"admin":         {},
 	"administrator": {},
+	"auction":       {},
 	"auth":          {},
+	"boost":         {},
 	"botfather":     {},
 	"bugs":          {},
 	"call":          {},
@@ -25,6 +30,7 @@ var reservedTelegramUsernames = map[string]struct{}{
 	"fragment":      {},
 	"giftcode":      {},
 	"help":          {},
+	"invoice":       {},
 	"joinchat":      {},
 	"login":         {},
 	"mtproto":       {},
@@ -35,6 +41,7 @@ var reservedTelegramUsernames = map[string]struct{}{
 	"premium":       {},
 	"press":         {},
 	"profile":       {},
+	"proxy":         {},
 	"scam":          {},
 	"security":      {},
 	"setlanguage":   {},
@@ -72,9 +79,23 @@ func IsTelegramReservedDetails(details string) bool {
 		strings.Contains(lower, "зарезервированный системный юзернейм")
 }
 
+// IsFragmentOracleBlockedDetails reports whether a CheckResult details string
+// indicates a deterministic Stage 6/7 Fragment Oracle rejection (Auction invalid
+// or Username invalid) — deliberately excluding HTTP 403/503/Cloudflare blocks
+// so transport blocks remain retryable and quarantine bad proxies.
+func IsFragmentOracleBlockedDetails(details string) bool {
+	lower := strings.ToLower(details)
+	return strings.Contains(lower, "fragment oracle") ||
+		strings.Contains(lower, "(stage 6: auction invalid)") ||
+		strings.Contains(lower, "(stage 7: username invalid)")
+}
+
 // IsNonRetryableBlockedDetails reports whether a StatusBlocked result is a
-// deterministic domain outcome (Fragment BANNED or Telegram reserved handle)
-// that must neither be retried nor quarantine healthy proxies.
+// deterministic domain outcome (Fragment BANNED, Telegram reserved handle, or
+// Fragment Stage 6/7 Oracle rejection) that must neither be retried nor
+// quarantine healthy proxies.
 func IsNonRetryableBlockedDetails(details string) bool {
-	return IsFragmentBannedDetails(details) || IsTelegramReservedDetails(details)
+	return IsFragmentBannedDetails(details) ||
+		IsTelegramReservedDetails(details) ||
+		IsFragmentOracleBlockedDetails(details)
 }

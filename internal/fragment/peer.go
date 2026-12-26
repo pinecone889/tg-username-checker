@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -82,31 +83,17 @@ type fragmentPeerFound struct {
 	Recipient string `json:"recipient"`
 }
 
+type fragmentAPIParser func(httpStatus int, body string, username string) (stageStatus, summary string)
+
 // ParseFragmentPeerResponse classifies an HTTP response from Fragment's
 // unauthenticated searchStarsRecipient JSON endpoint into "TAKEN", "EMPTY",
 // "SESSION_EXPIRED", "RATE_LIMITED", "BLOCKED", "ERROR", or "UNKNOWN".
 func ParseFragmentPeerResponse(httpStatus int, body string, username string) (stageStatus, summary string) {
-	lowerBody := strings.ToLower(body)
-	hasCF := containsCloudflareMarker(lowerBody)
+	if st, sum, done := classifyFragmentAPIHTTP(httpStatus, body); done {
+		return st, sum
+	}
+
 	normalizedUser := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@"))
-
-	switch httpStatus {
-	case 429:
-		return "RATE_LIMITED", "HTTP 429 Too Many Requests"
-	case 403, 503:
-		if hasCF {
-			return "BLOCKED", fmt.Sprintf("HTTP %d (Cloudflare challenge)", httpStatus)
-		}
-		return "BLOCKED", fmt.Sprintf("HTTP %d", httpStatus)
-	case 200:
-		// proceed below
-	default:
-		return "ERROR", fmt.Sprintf("HTTP %d", httpStatus)
-	}
-
-	if hasCF {
-		return "BLOCKED", "Cloudflare challenge"
-	}
 
 	var parsed fragmentPeerResponse
 	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
@@ -129,16 +116,19 @@ func ParseFragmentPeerResponse(httpStatus int, body string, username string) (st
 		return "TAKEN", name
 	}
 
-	errLower := strings.ToLower(strings.TrimSpace(parsed.Error))
+	unescapedErr := strings.TrimSpace(html.UnescapeString(parsed.Error))
+	errLower := strings.ToLower(unescapedErr)
 	switch {
 	case strings.Contains(errLower, "assigned to a user"):
 		return "TAKEN", "канал/бот/группа"
+	case strings.Contains(errLower, "can't gift") || strings.Contains(errLower, "gift telegram stars"):
+		return "TAKEN", "аккаунт с ограниченными подарками Telegram"
 	case strings.Contains(errLower, "no telegram users found"):
 		return "EMPTY", "активный профиль не найден"
 	case strings.Contains(errLower, "bad request"):
 		return "SESSION_EXPIRED", "сессия Fragment устарела"
 	case errLower != "":
-		return "UNKNOWN", truncateRunes(cleanHTMLText(parsed.Error), 120)
+		return "UNKNOWN", truncateRunes(cleanHTMLText(unescapedErr), 120)
 	default:
 		return "UNKNOWN", "unrecognized fragment peer JSON payload"
 	}
@@ -157,6 +147,48 @@ func CheckFragmentPeer(
 	peerBaseURL string,
 	username string,
 ) (stageStatus, summary string, httpStatus int, err error) {
+	normalizedUser := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@"))
+	form := url.Values{}
+	form.Set("method", "searchStarsRecipient")
+	form.Set("query", normalizedUser)
+	form.Set("quantity", "50")
+	return doFragmentAPI(ctx, client, sess, peerBaseURL, normalizedUser, form, ParseFragmentPeerResponse)
+}
+
+func classifyFragmentAPIHTTP(httpStatus int, body string) (stageStatus, summary string, done bool) {
+	lowerBody := strings.ToLower(body)
+	hasCF := containsCloudflareMarker(lowerBody)
+
+	switch httpStatus {
+	case 429:
+		return "RATE_LIMITED", "HTTP 429 Too Many Requests", true
+	case 403, 503:
+		if hasCF {
+			return "BLOCKED", fmt.Sprintf("HTTP %d (Cloudflare challenge)", httpStatus), true
+		}
+		return "BLOCKED", fmt.Sprintf("HTTP %d", httpStatus), true
+	case 200:
+		if hasCF {
+			return "BLOCKED", "Cloudflare challenge", true
+		}
+		return "", "", false
+	default:
+		return "ERROR", fmt.Sprintf("HTTP %d", httpStatus), true
+	}
+}
+
+// doFragmentAPI executes an unauthenticated Fragment JSON RPC (Stages 5, 6, 7)
+// sharing the per-proxy PeerSession, lock-free bootstrap, CAS invalidation with
+// refresh-once on "Bad request", shallow no-redirect client copy, and 64 KiB cap.
+func doFragmentAPI(
+	ctx context.Context,
+	client *http.Client,
+	sess *PeerSession,
+	peerBaseURL string,
+	normalizedUser string,
+	form url.Values,
+	parseFn fragmentAPIParser,
+) (stageStatus, summary string, httpStatus int, err error) {
 	if client == nil {
 		return "", "", 0, errors.New("nil http client")
 	}
@@ -167,7 +199,6 @@ func CheckFragmentPeer(
 		peerBaseURL = DefaultBaseURL
 	}
 	peerBaseURL = strings.TrimRight(peerBaseURL, "/")
-	normalizedUser := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@"))
 
 	for attempt := 0; attempt < 2; attempt++ {
 		hash, ssid, ok := sess.get()
@@ -184,7 +215,7 @@ func CheckFragmentPeer(
 			sess.set(hash, ssid)
 		}
 
-		stageStatus, summary, httpStatus, err = postStarsRecipient(ctx, client, peerBaseURL, hash, ssid, normalizedUser)
+		stageStatus, summary, httpStatus, err = postFragmentAPIForm(ctx, client, peerBaseURL, hash, ssid, normalizedUser, form, parseFn)
 		if err != nil {
 			return "", "", httpStatus, err
 		}
@@ -226,23 +257,8 @@ func bootstrapPeerSession(
 	}
 
 	body := string(bodyBytes)
-	lowerBody := strings.ToLower(body)
-	hasCF := containsCloudflareMarker(lowerBody)
-
-	switch httpStatus {
-	case 429:
-		return "", "", "RATE_LIMITED", "HTTP 429 Too Many Requests", httpStatus, nil
-	case 403, 503:
-		if hasCF {
-			return "", "", "BLOCKED", fmt.Sprintf("HTTP %d (Cloudflare challenge)", httpStatus), httpStatus, nil
-		}
-		return "", "", "BLOCKED", fmt.Sprintf("HTTP %d", httpStatus), httpStatus, nil
-	case 200:
-		if hasCF {
-			return "", "", "BLOCKED", "Cloudflare challenge", httpStatus, nil
-		}
-	default:
-		return "", "", "ERROR", fmt.Sprintf("HTTP %d", httpStatus), httpStatus, nil
+	if st, sum, done := classifyFragmentAPIHTTP(httpStatus, body); done {
+		return "", "", st, sum, httpStatus, nil
 	}
 
 	for _, c := range resp.Cookies() {
@@ -261,13 +277,15 @@ func bootstrapPeerSession(
 	return hash, ssid, "", "", httpStatus, nil
 }
 
-func postStarsRecipient(
+func postFragmentAPIForm(
 	ctx context.Context,
 	client *http.Client,
 	peerBaseURL string,
 	hash string,
 	ssid string,
 	username string,
+	form url.Values,
+	parseFn fragmentAPIParser,
 ) (stageStatus, summary string, httpStatus int, err error) {
 	// Shallow copy with ErrUseLastResponse guarantees Cookie: stel_ssid is
 	// never replayed across any HTTP redirect while sharing the exact Transport
@@ -276,11 +294,6 @@ func postStarsRecipient(
 	noRedir.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-
-	form := url.Values{}
-	form.Set("method", "searchStarsRecipient")
-	form.Set("query", username)
-	form.Set("quantity", "50")
 
 	targetURL := peerBaseURL + "/api?hash=" + url.QueryEscape(hash)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, strings.NewReader(form.Encode()))
@@ -306,7 +319,7 @@ func postStarsRecipient(
 		return "", "", httpStatus, fmt.Errorf("read peer body failed: %s", sanitizePeerError(err, ssid))
 	}
 
-	stageStatus, summary = ParseFragmentPeerResponse(httpStatus, string(bodyBytes), username)
+	stageStatus, summary = parseFn(httpStatus, string(bodyBytes), username)
 	return stageStatus, summary, httpStatus, nil
 }
 

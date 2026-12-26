@@ -24,7 +24,7 @@ import (
 var embeddedIndexHTML []byte
 
 const (
-	appVersion          = "1.3.5"
+	appVersion          = "1.4.0"
 	maxRequestBodyBytes = 10 << 20 // 10 MiB
 	maxMultipartMemory  = 4 << 20  // 4 MiB
 	defaultResultsLimit = 500

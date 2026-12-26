@@ -13,7 +13,6 @@ import (
 const (
 	fourCharAuctionSuffix = " | Только аукцион/покупка на Fragment (бесплатной регистрации 4-символьных нет)"
 	botOnlySuffix         = " | Имена на «bot» регистрируются только для ботов через @BotFather (не для личных аккаунтов и каналов)"
-	comingSoonSuffix      = " | Fragment: запланирован аукцион (Coming soon)"
 	softBlockDetails      = "Fragment вернул пустую страницу / редирект на главную (soft rate-limit прокси)"
 )
 
@@ -81,7 +80,8 @@ func ParseResponse(httpStatus int, finalURL string, body string, username string
 		hasBanned := strings.Contains(strings.ToLower(row), "tm-status-banned")
 		status, details = mapStatusMatches(matches, hasBanned, row)
 		if status == model.StatusAvailable && hasDataLater(row) {
-			details += comingSoonSuffix
+			status = model.StatusAuction
+			details = "Аукцион Fragment (Coming soon)"
 		}
 	} else if isQueryRedirect {
 		if !hasAnyStatusOrRow(body, lowerBody) && isFragmentEmptyShell(lowerBody) {

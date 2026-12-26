@@ -994,7 +994,7 @@
         <div class="brand-text">
           <h1>TG Username Checker</h1>
           <div class="brand-sub">
-            <span>5-этапная fail-closed проверка (Fragment → t.me → t.me/s/ → TON NFT → Peer API) · строго через прокси и Kill Switch</span>
+            <span>7-этапная fail-closed проверка (Fragment → t.me → t.me/s/ → TON NFT → Peer API → Owners → Offer Oracle) · строго через прокси и Kill Switch</span>
             <span id="versionBadge" class="pill-mono muted"></span>
           </div>
         </div>
@@ -1304,7 +1304,7 @@
         <div class="banner banner-info" role="note">
           <span class="banner-icon">i</span>
           <div>
-            <strong>5-этапная fail-closed проверка:</strong> <span class="mono">Fragment → t.me → t.me/s/ → TON NFT → Fragment Peer API</span> + фильтр системного резерва Telegram (<span class="mono">@admin</span>, <span class="mono">@support</span>, <span class="mono">@joinchat</span> и др.), все этапы строго через прокси + Kill Switch без аккаунта. Скрытый кулдаун и непубличный резерв можно окончательно подтвердить только в самом Telegram.
+            <strong>7-этапная fail-closed проверка без аккаунта:</strong> <span class="mono">Fragment → t.me → t.me/s/ → TON NFT → Peer API → Owners History → Offer Oracle</span> + фильтр системного резерва Telegram, строго через прокси + Kill Switch. Скрытый кулдаун и непубличный приватный резерв можно окончательно подтвердить только в самом Telegram.
           </div>
         </div>
 
@@ -1970,16 +1970,32 @@
     const detailsChildren = [];
     const baseDetails = r.details ? String(r.details) : '—';
     const baseDetailsLower = baseDetails.toLowerCase();
-    const isFiveStageVerified = status === 'AVAILABLE' && baseDetailsLower.includes('5 этапов');
-    const isFourStageVerified = status === 'AVAILABLE' && !isFiveStageVerified && baseDetailsLower.includes('4 этапа');
-    const isReservedHandle = status === 'BLOCKED' &&
+    const isSevenStageVerified = status === 'AVAILABLE' && baseDetailsLower.includes('7 этапов');
+    const isSixStageVerified = status === 'AVAILABLE' && !isSevenStageVerified && baseDetailsLower.includes('6 этапов');
+    const isFiveStageVerified = status === 'AVAILABLE' && !isSevenStageVerified && !isSixStageVerified && baseDetailsLower.includes('5 этапов');
+    const isFourStageVerified = status === 'AVAILABLE' && !isSevenStageVerified && !isSixStageVerified && !isFiveStageVerified && baseDetailsLower.includes('4 этапа');
+    const isOracleBlocked = status === 'BLOCKED' &&
+      (baseDetailsLower.includes('fragment oracle') || baseDetailsLower.includes('(stage 6: auction invalid)') || baseDetailsLower.includes('(stage 7: username invalid)'));
+    const isReservedHandle = status === 'BLOCKED' && !isOracleBlocked &&
       (baseDetailsLower.includes('(reserved)') || baseDetailsLower.includes('зарезервированный системный юзернейм'));
 
     const statusCellChildren = [el('span', { className: 'status-badge st-' + status, text: status })];
-    if (isFiveStageVerified) {
+    if (isSevenStageVerified) {
       statusCellChildren.push(el('span', {
         className: 'badge-verified',
-        title: 'Пройдены все 5 этапов проверки (Fragment → t.me → t.me/s/ → TON NFT → Fragment Peer API)',
+        title: 'Пройдены все 7 этапов проверки (Fragment → t.me → t.me/s/ → TON NFT → Peer API → Owners History → Offer Oracle)',
+        text: '7/7'
+      }));
+    } else if (isSixStageVerified) {
+      statusCellChildren.push(el('span', {
+        className: 'badge-verified',
+        title: 'Пройдены 6 этапов проверки (Fragment → t.me → t.me/s/ → TON NFT → Peer API → Owners History)',
+        text: '6/6'
+      }));
+    } else if (isFiveStageVerified) {
+      statusCellChildren.push(el('span', {
+        className: 'badge-verified',
+        title: 'Пройдены 5 этапов проверки (Fragment → t.me → t.me/s/ → TON NFT → Fragment Peer API)',
         text: '5/5'
       }));
     } else if (isFourStageVerified) {
@@ -1987,6 +2003,13 @@
         className: 'badge-verified',
         title: 'Пройдены 4 этапа проверки (Fragment → t.me → t.me/s/ → TON NFT)',
         text: '4/4'
+      }));
+    }
+    if (isOracleBlocked) {
+      statusCellChildren.push(el('span', {
+        className: 'badge-reserved',
+        title: 'Отклонён Fragment Oracle (Auction invalid / Username invalid)',
+        text: 'ORACLE'
       }));
     }
     if (isReservedHandle) {

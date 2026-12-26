@@ -236,13 +236,15 @@ func CheckUsernameDeep(ctx context.Context, client *http.Client, fragmentBaseURL
 	return CheckUsernameDeepWithPeer(ctx, client, nil, fragmentBaseURL, tmeBaseURL, nftBaseURL, "", username, isFourChar)
 }
 
-// CheckUsernameDeepWithPeer performs a strict fail-closed up to 5-stage
+// CheckUsernameDeepWithPeer performs a strict fail-closed up to 7-stage
 // availability check using the exact caller *http.Client:
 //  1. fragment.com/username/{u}
 //  2. t.me/{u}
 //  3. t.me/s/{u} (no-redirect)
 //  4. nft.fragment.com/username/{u}.json
 //  5. fragment.com/api?hash=... searchStarsRecipient (anonymous stel_ssid CSRF only, no-redirect)
+//  6. fragment.com/api?hash=... getOwnersHistory(type=1) (read-only oracle, all lengths)
+//  7. fragment.com/api?hash=... initOfferRequest(type=1) (5+-char survivors only)
 //
 // When peerSess is nil and peerBaseURL is set, an ephemeral PeerSession is used.
 func CheckUsernameDeepWithPeer(
@@ -270,10 +272,9 @@ func CheckUsernameDeepWithPeer(
 	if res.Status != model.StatusAvailable {
 		return res
 	}
-	hasComingSoon := strings.Contains(res.Details, comingSoonSuffix)
 
 	if tmeBaseURL == "" && nftBaseURL == "" && peerBaseURL == "" {
-		return finalizeAvailable(res, "", isFourChar, hasComingSoon)
+		return finalizeAvailable(res, "", isFourChar)
 	}
 
 	// Stage 2: t.me/{username}
@@ -360,7 +361,7 @@ func CheckUsernameDeepWithPeer(
 			res.Details = "Коллекционный TON NFT на Fragment (подтверждено nft.fragment.com)"
 			return res
 		case "ABSENT":
-			// continue to Stage 5 or finalize
+			// continue to Stages 5-7 or finalize
 		default:
 			if httpCode != 0 {
 				res.HTTPStatus = httpCode
@@ -370,8 +371,14 @@ func CheckUsernameDeepWithPeer(
 		}
 	}
 
-	// Stage 5: fragment.com/api?hash=... searchStarsRecipient (anonymous CSRF only)
+	// Stages 5-7: Fragment anonymous CSRF RPCs sharing one PeerSession.
+	ranStage7 := false
 	if peerBaseURL != "" {
+		if peerSess == nil {
+			peerSess = &PeerSession{}
+		}
+
+		// Stage 5: searchStarsRecipient
 		stageStart := time.Now()
 		peerStatus, peerSummary, httpCode, err := CheckFragmentPeer(ctx, client, peerSess, peerBaseURL, res.Username)
 		res.LatencyMS += time.Since(stageStart).Milliseconds()
@@ -392,7 +399,7 @@ func CheckUsernameDeepWithPeer(
 			res.Details = fmt.Sprintf("Занят в Telegram (Fragment Peer API: %s), на Fragment помечен Unavailable", peerSummary)
 			return res
 		case "EMPTY":
-			// proceed to finalizeAvailable
+			// proceed to Stage 6
 		default:
 			if httpCode != 0 {
 				res.HTTPStatus = httpCode
@@ -400,33 +407,113 @@ func CheckUsernameDeepWithPeer(
 			res.Status, res.Details = failClosedStage(5, "Fragment Peer API", peerStatus, peerSummary)
 			return res
 		}
+
+		// Stage 6: getOwnersHistory(type=1) (pure read-only, all lengths)
+		stageStart = time.Now()
+		ownersStatus, ownersSummary, httpCode, err := CheckFragmentOwnersHistory(ctx, client, peerSess, peerBaseURL, res.Username)
+		res.LatencyMS += time.Since(stageStart).Milliseconds()
+		if err != nil {
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusError
+			res.Details = fmt.Sprintf("Stage 6 (Fragment Owners History): %s", sanitizeError(err))
+			return res
+		}
+		switch ownersStatus {
+		case "SOLD":
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusSold
+			res.Details = "История аукциона/NFT на Fragment (Stage 6: getOwnersHistory)"
+			return res
+		case "ORACLE_BLOCKED":
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status = model.StatusBlocked
+			res.Details = oracleStage6BlockedDetails
+			return res
+		case "EMPTY":
+			// proceed to Stage 7 (5+-char only) or finalize (4-char)
+		default:
+			if httpCode != 0 {
+				res.HTTPStatus = httpCode
+			}
+			res.Status, res.Details = failClosedStage(6, "Fragment Owners History", ownersStatus, ownersSummary)
+			return res
+		}
+
+		// Stage 7: initOfferRequest(type=1) — strictly 5+-char survivors only
+		// (all 4-char handles return "Username invalid" on Fragment offers).
+		if !isFourChar && len(res.Username) >= 5 {
+			ranStage7 = true
+			stageStart = time.Now()
+			offerStatus, offerSummary, httpCode, err := CheckFragmentOfferOracle(ctx, client, peerSess, peerBaseURL, res.Username)
+			res.LatencyMS += time.Since(stageStart).Milliseconds()
+			if err != nil {
+				if httpCode != 0 {
+					res.HTTPStatus = httpCode
+				}
+				res.Status = model.StatusError
+				res.Details = fmt.Sprintf("Stage 7 (Fragment Offer Check): %s", sanitizeError(err))
+				return res
+			}
+			switch offerStatus {
+			case "TAKEN":
+				if httpCode != 0 {
+					res.HTTPStatus = httpCode
+				}
+				res.Status = model.StatusTaken
+				res.Details = fmt.Sprintf("Занят в Telegram (Fragment Offer Check: %s), на Fragment помечен Unavailable", offerSummary)
+				return res
+			case "ORACLE_BLOCKED":
+				if httpCode != 0 {
+					res.HTTPStatus = httpCode
+				}
+				res.Status = model.StatusBlocked
+				res.Details = oracleStage7BlockedDetails
+				return res
+			case "EMPTY":
+				// proceed to finalizeAvailable
+			default:
+				if httpCode != 0 {
+					res.HTTPStatus = httpCode
+				}
+				res.Status, res.Details = failClosedStage(7, "Fragment Offer Check", offerStatus, offerSummary)
+				return res
+			}
+		}
 	}
 
-	return finalizeAvailable(res, buildAvailableDetails(tmeBaseURL != "", nftBaseURL != "", peerBaseURL != ""), isFourChar, hasComingSoon)
+	return finalizeAvailable(res, buildAvailableDetails(tmeBaseURL != "", nftBaseURL != "", peerBaseURL != "", ranStage7), isFourChar)
 }
 
-func buildAvailableDetails(hasTme, hasNFT, hasPeer bool) string {
+func buildAvailableDetails(hasTme, hasNFT, hasPeer, hasOffer bool) string {
 	switch {
+	case hasTme && hasNFT && hasPeer && hasOffer:
+		return "Проверено 7 этапов (Fragment • t.me • t.me/s/ • TON NFT • Peer API • Owners History • Offer Oracle) — кандидат свободен (скрытый кулдаун/приватный резерв проверяется в Telegram)"
 	case hasTme && hasNFT && hasPeer:
-		return "Проверено 5 этапов (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • TON NFT: не выпущен • Peer API: нет профиля) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+		return "Проверено 6 этапов (Fragment • t.me • t.me/s/ • TON NFT • Peer API • Owners History) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
 	case hasTme && hasNFT:
 		return "Проверено 4 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • TON NFT: не выпущен) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
 	case hasTme && hasPeer:
-		return "Проверено 4 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала • Peer API: нет профиля) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+		return "Проверено 5 этапов (Fragment • t.me • t.me/s/ • Peer API • Oracle) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
 	case hasTme:
 		return "Проверено 3 этапа (Fragment: не выставлен • t.me: пусто • t.me/s/: нет канала) — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
 	case hasNFT && hasPeer:
-		return "Fragment: не выставлен • TON NFT: не выпущен • Peer API: нет профиля — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+		return "Fragment: не выставлен • TON NFT: не выпущен • Peer/Oracle: свободно — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
 	case hasNFT:
 		return "Fragment: не выставлен • TON NFT: не выпущен — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
 	case hasPeer:
-		return "Fragment: не выставлен • Peer API: нет профиля — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
+		return "Fragment: не выставлен • Peer/Oracle: свободно — кандидат свободен (скрытый резерв/кулдаун проверяется в Telegram)"
 	default:
 		return ""
 	}
 }
 
-func finalizeAvailable(res model.CheckResult, details string, isFourChar bool, hasComingSoon bool) model.CheckResult {
+func finalizeAvailable(res model.CheckResult, details string, isFourChar bool) model.CheckResult {
 	if IsReservedTelegramUsername(res.Username) {
 		res.Status = model.StatusBlocked
 		res.Details = reservedTelegramDetails
@@ -434,9 +521,6 @@ func finalizeAvailable(res model.CheckResult, details string, isFourChar bool, h
 	}
 	if details != "" {
 		res.Details = details
-	}
-	if hasComingSoon && !strings.Contains(res.Details, comingSoonSuffix) {
-		res.Details += comingSoonSuffix
 	}
 	if isFourChar && !strings.Contains(res.Details, fourCharAuctionSuffix) {
 		res.Details += fourCharAuctionSuffix

@@ -248,15 +248,15 @@ func TestParseResponseHrefFallbackAndDataLater(t *testing.T) {
 		t.Fatalf("href prefix foob must fail closed as UNKNOWN, got %s", st2)
 	}
 
-	// Row-scoped data-later="1" annotates Coming soon; data-later="0" / "false" or other-row data-later="1" does not.
+	// Row-scoped data-later="1" maps to AUCTION (Coming soon); data-later="0" / "false" stays AVAILABLE.
 	laterHTML := `<table>
 		<tr data-username="@later1" data-later="1"><td class="tm-status-unavail">Unavailable</td></tr>
 		<tr data-username="@notlater0" data-later="0"><td class="tm-status-unavail">Unavailable</td></tr>
 		<tr data-username="@notlaterf" data-later="false"><td class="tm-status-unavail">Unavailable</td></tr>
 	</table>`
 	stL, detL := ParseResponse(200, "https://fragment.com/?query=later1", laterHTML, "later1", false)
-	if stL != model.StatusAvailable || !strings.Contains(detL, "Coming soon") {
-		t.Fatalf("later1 -> (%s, %q), want AVAILABLE with Coming soon", stL, detL)
+	if stL != model.StatusAuction || !strings.Contains(detL, "Coming soon") {
+		t.Fatalf("later1 -> (%s, %q), want AUCTION with Coming soon", stL, detL)
 	}
 	for _, u := range []string{"notlater0", "notlaterf"} {
 		stN, detN := ParseResponse(200, "https://fragment.com/?query="+u, laterHTML, u, false)
